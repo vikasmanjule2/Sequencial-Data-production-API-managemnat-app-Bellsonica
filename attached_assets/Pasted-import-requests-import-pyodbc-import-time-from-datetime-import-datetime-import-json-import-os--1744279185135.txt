@@ -1,0 +1,844 @@
+import requests
+import pyodbc
+import time
+from datetime import datetime
+import json
+import os
+import pickle
+from pathlib import Path
+import tempfile
+import traceback
+from typing import Dict, List, Optional
+
+# API Configuration
+BASE_URL = "https://swift.maruti.co.in/VSMAPI/api/Services/"
+API_KEY = "9B3150E8-C35C-4BCE-BD0C-4D478E274827"
+USER_ID = "VSMA362"
+PASSWORD = "A362#VSM123"
+VENDOR_CODE = "B507"
+TERM_IDS = "VRW001"
+
+# Database Configuration
+DB_CONFIG = {
+    "server": "VIKPC",
+    "database": "Bellsonica",
+    "username": "sa",
+    "password": "sql_123",
+    "driver": "{ODBC Driver 17 for SQL Server}"
+}
+
+# Data Protection Configuration
+BUFFER_DIR = "api_data_buffer"
+BACKUP_BUFFER_DIR = "api_data_backup_buffer"
+BUFFER_FILE_PREFIX = "buffered_data_"
+BUFFER_RETRY_INTERVAL = 300  # 5 minutes
+MAX_BUFFER_RETRIES = 5
+BUFFER_RETRY_DELAY = 2  # seconds
+MAX_DB_RETRIES = 3
+DB_RETRY_DELAY = 1  # second
+REJECTED_TABLE_MAX_ROWS = 200  # Maximum rows to keep in rejected table
+MAX_BUFFER_SIZE = 100  # Hard limit for pausing API
+BUFFER_CHECK_INTERVAL = 10  # Seconds between checks 
+API_PAUSED = False  # Initialize at module level
+MIN_BUFFER_CLEARANCE = 0  # Must reach 0 before resuming
+
+# Global variable for storing token
+TOKEN = None
+
+def print_debug_line():
+    """Prints a horizontal line for better debug visibility"""
+    print("\n" + "=" * 80 + "\n")
+
+def ensure_directory(directory):
+    """Ensure a directory exists with proper permissions"""
+    try:
+        Path(directory).mkdir(parents=True, exist_ok=True, mode=0o755)
+        return True
+    except Exception as e:
+        print(f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')} - Error creating directory {directory}: {e}")
+        return False
+
+def buffer_data_with_retry(data, retries=MAX_BUFFER_RETRIES):
+    """Attempt to buffer data with multiple fallback options"""
+    current_time = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+    
+    # Add buffer state check
+    if API_PAUSED and len(list(Path(BUFFER_DIR).glob(f"{BUFFER_FILE_PREFIX}*"))) >= MAX_BUFFER_SIZE:
+        print(f"{current_time} - CRITICAL: Buffer full ({MAX_BUFFER_SIZE}). Data may be lost!")
+    
+    # Try primary buffer first
+    if ensure_directory(BUFFER_DIR):
+        try:
+            temp_path = None
+            # Write to temp file first to ensure complete write
+            with tempfile.NamedTemporaryFile(
+                mode='w',
+                dir=BUFFER_DIR,
+                prefix='temp_',
+                suffix='.json',
+                delete=False
+            ) as temp_file:
+                temp_path = temp_file.name
+                json.dump({
+                    'data': data,
+                    'metadata': {
+                        'psn': data[0]['PSN'],
+                        'timestamp': current_time,
+                        'retry_count': 0
+                    }
+                }, temp_file, indent=2)
+            
+            # Rename to final filename
+            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+            final_filename = f"{BUFFER_DIR}/{BUFFER_FILE_PREFIX}{timestamp}.json"
+            os.rename(temp_path, final_filename)
+            print(f"{current_time} - Data successfully buffered to: {final_filename}")
+            return True
+        except Exception as e:
+            print(f"{current_time} - Primary buffer attempt failed: {e}")
+            if temp_path and os.path.exists(temp_path):
+                try:
+                    os.remove(temp_path)
+                except:
+                    pass
+    
+    # Try backup buffer if primary fails
+    if retries > 0 and ensure_directory(BACKUP_BUFFER_DIR):
+        try:
+            # Use pickle as alternative serialization in backup
+            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+            backup_filename = f"{BACKUP_BUFFER_DIR}/{BUFFER_FILE_PREFIX}{timestamp}.pkl"
+            with open(backup_filename, 'wb') as f:
+                pickle.dump({
+                    'data': data,
+                    'metadata': {
+                        'psn': data[0]['PSN'],
+                        'timestamp': current_time,
+                        'retry_count': 0
+                    }
+                }, f)
+            print(f"{current_time} - Data saved to backup buffer: {backup_filename}")
+            return True
+        except Exception as e:
+            print(f"{current_time} - Backup buffer attempt failed: {e}")
+            if retries > 0:
+                time.sleep(BUFFER_RETRY_DELAY)
+                return buffer_data_with_retry(data, retries-1)
+    
+    # Final fallback - print to console/log as last resort
+    print(f"{current_time} - CRITICAL: Unable to buffer data. Last resort - printing data:")
+    print(json.dumps({
+        'data': data,
+        'metadata': {
+            'psn': data[0]['PSN'],
+            'timestamp': current_time,
+            'status': 'UNSAVED'
+        }
+    }, indent=2))
+    return False
+
+def check_and_update_tables():
+    """Check if tables exist and have the correct columns, update if needed."""
+    try:
+        conn = pyodbc.connect(
+            f"DRIVER={DB_CONFIG['driver']};"
+            f"SERVER={DB_CONFIG['server']};"
+            f"DATABASE={DB_CONFIG['database']};"
+            f"UID={DB_CONFIG['username']};"
+            f"PWD={DB_CONFIG['password']}"
+        )
+        cursor = conn.cursor()
+
+        # Check and update encryption_data table
+        cursor.execute("""
+            IF EXISTS (SELECT * FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME = 'encryption_data')
+            BEGIN
+                -- Check if columns exist
+                IF NOT EXISTS (SELECT * FROM INFORMATION_SCHEMA.COLUMNS 
+                              WHERE TABLE_NAME = 'encryption_data' AND COLUMN_NAME = 'created_at')
+                BEGIN
+                    ALTER TABLE encryption_data ADD created_at DATETIME DEFAULT GETDATE()
+                END
+                
+                IF NOT EXISTS (SELECT * FROM INFORMATION_SCHEMA.COLUMNS 
+                              WHERE TABLE_NAME = 'encryption_data' AND COLUMN_NAME = 'updated_at')
+                BEGIN
+                    ALTER TABLE encryption_data ADD updated_at DATETIME DEFAULT GETDATE()
+                END
+            END
+            ELSE
+            BEGIN
+                CREATE TABLE encryption_data (
+                    id INT IDENTITY PRIMARY KEY,
+                    key_name VARCHAR(50) NOT NULL,
+                    encrypted_value VARCHAR(512),
+                    token VARCHAR(1024),
+                    created_at DATETIME DEFAULT GETDATE(),
+                    updated_at DATETIME DEFAULT GETDATE()
+                )
+            END
+        """)
+
+        # Check and update terminal_data table
+        cursor.execute("""
+            IF EXISTS (SELECT * FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME = 'terminal_data')
+            BEGIN
+                -- Check if columns exist
+                IF NOT EXISTS (SELECT * FROM INFORMATION_SCHEMA.COLUMNS 
+                              WHERE TABLE_NAME = 'terminal_data' AND COLUMN_NAME = 'created_at')
+                BEGIN
+                    ALTER TABLE terminal_data ADD created_at DATETIME DEFAULT GETDATE()
+                END
+                
+                IF NOT EXISTS (SELECT * FROM INFORMATION_SCHEMA.COLUMNS 
+                              WHERE TABLE_NAME = 'terminal_data' AND COLUMN_NAME = 'updated_at')
+                BEGIN
+                    ALTER TABLE terminal_data ADD updated_at DATETIME DEFAULT GETDATE()
+                END
+            END
+            ELSE
+            BEGIN
+                CREATE TABLE terminal_data (
+                    ID INT PRIMARY KEY,
+                    TERM_ID VARCHAR(50),
+                    PSN VARCHAR(50),
+                    ADD_PSN VARCHAR(50),
+                    VIN_NO VARCHAR(50),
+                    MODEL VARCHAR(50),
+                    MODEL_DESC VARCHAR(100),
+                    COLOR_CODE VARCHAR(10),
+                    MSGN_CMNTS1 VARCHAR(50),
+                    VAL1 VARCHAR(50),
+                    MSGN_CMNTS2 VARCHAR(50),
+                    VAL2 VARCHAR(50),
+                    MSGN_CMNTS3 VARCHAR(50),
+                    VAL3 VARCHAR(50),
+                    MSGN_CMNTS4 VARCHAR(50),
+                    VAL4 VARCHAR(50),
+                    OK_NG VARCHAR(10),
+                    created_at DATETIME DEFAULT GETDATE(),
+                    updated_at DATETIME DEFAULT GETDATE()
+                )
+            END
+        """)
+
+        # Check and create rejected_data table if not exists
+        cursor.execute("""
+            IF NOT EXISTS (SELECT * FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME = 'rejected_data')
+            BEGIN
+                CREATE TABLE rejected_data (
+                    ID INT IDENTITY PRIMARY KEY,
+                    TERM_ID VARCHAR(50),
+                    PSN VARCHAR(50),
+                    ADD_PSN VARCHAR(50),
+                    VIN_NO VARCHAR(50),
+                    MODEL VARCHAR(50),
+                    MODEL_DESC VARCHAR(100),
+                    COLOR_CODE VARCHAR(10),
+                    MSGN_CMNTS1 VARCHAR(50),
+                    VAL1 VARCHAR(50),
+                    MSGN_CMNTS2 VARCHAR(50),
+                    VAL2 VARCHAR(50),
+                    MSGN_CMNTS3 VARCHAR(50),
+                    VAL3 VARCHAR(50),
+                    MSGN_CMNTS4 VARCHAR(50),
+                    VAL4 VARCHAR(50),
+                    OK_NG VARCHAR(10),
+                    error_reason VARCHAR(100),
+                    created_at DATETIME DEFAULT GETDATE()
+                )
+                
+                -- Create index for better performance
+                CREATE INDEX idx_rejected_data_created_at ON rejected_data(created_at)
+            END
+        """)
+
+        conn.commit()
+        cursor.close()
+        conn.close()
+        print(f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')} - Tables verified/updated successfully")
+    except Exception as e:
+        print(f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')} - Error updating tables: {e}")
+        raise
+
+def get_from_db(key_name):
+    """Retrieves an encrypted value or token from the database with backward compatibility."""
+    try:
+        conn = pyodbc.connect(
+            f"DRIVER={DB_CONFIG['driver']};"
+            f"SERVER={DB_CONFIG['server']};"
+            f"DATABASE={DB_CONFIG['database']};"
+            f"UID={DB_CONFIG['username']};"
+            f"PWD={DB_CONFIG['password']}"
+        )
+        cursor = conn.cursor()
+        
+        # First try with the new columns
+        try:
+            cursor.execute("""
+                SELECT encrypted_value, token 
+                FROM encryption_data 
+                WHERE key_name = ? 
+                ORDER BY COALESCE(created_at, timestamp) DESC
+            """, (key_name,))
+        except pyodbc.Error:
+            # If that fails, try with the old column name
+            cursor.execute("""
+                SELECT encrypted_value, token 
+                FROM encryption_data 
+                WHERE key_name = ? 
+                ORDER BY timestamp DESC
+            """, (key_name,))
+            
+        row = cursor.fetchone()
+        cursor.close()
+        conn.close()
+
+        if row:
+            return row[0] if key_name != "TOKEN" else row[1]
+        else:
+            return None
+    except Exception as e:
+        print(f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')} - Error retrieving from database: {e}")
+        raise
+
+def store_in_db(key_name, encrypted_value=None, token=None):
+    """Stores data in the database with backward compatibility."""
+    try:
+        conn = pyodbc.connect(
+            f"DRIVER={DB_CONFIG['driver']};"
+            f"SERVER={DB_CONFIG['server']};"
+            f"DATABASE={DB_CONFIG['database']};"
+            f"UID={DB_CONFIG['username']};"
+            f"PWD={DB_CONFIG['password']}"
+        )
+        cursor = conn.cursor()
+
+        # First try with the new columns
+        try:
+            if token:
+                cursor.execute("""
+                    INSERT INTO encryption_data (key_name, encrypted_value, token, created_at, updated_at)
+                    VALUES (?, ?, ?, GETDATE(), GETDATE())
+                """, (key_name, "", token))
+            else:
+                cursor.execute("""
+                    INSERT INTO encryption_data (key_name, encrypted_value, created_at, updated_at)
+                    VALUES (?, ?, GETDATE(), GETDATE())
+                """, (key_name, encrypted_value))
+        except pyodbc.Error:
+            # If that fails, try with the old schema
+            if token:
+                cursor.execute("""
+                    INSERT INTO encryption_data (key_name, encrypted_value, token)
+                    VALUES (?, ?, ?)
+                """, (key_name, "", token))
+            else:
+                cursor.execute("""
+                    INSERT INTO encryption_data (key_name, encrypted_value)
+                    VALUES (?, ?)
+                """, (key_name, encrypted_value))
+
+        conn.commit()
+        cursor.close()
+        conn.close()
+        print(f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')} - Stored {key_name} in database")
+    except Exception as e:
+        print(f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')} - Error storing in database: {e}")
+        raise
+
+def encrypt_value(value, key_name):
+    """Encrypts a value and stores it in the database if not already present."""
+    print(f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')} - Get ......:{key_name}")
+    encrypted_value = get_from_db(key_name)
+    if encrypted_value:
+        print(f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')} - Encrypting......:{key_name}")
+        return encrypted_value
+
+    try:
+        print(f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')} - Calling GetEncrypt API for {key_name}...")
+        response = requests.post(BASE_URL + "GetEncrypt", json={"TextToEncrypt": value}, timeout=10)
+        if response.status_code == 200:
+            encrypted_value = response.json().get("Message")
+            store_in_db(key_name, encrypted_value=encrypted_value)
+            print(f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')} - Encrypted value for {key_name} stored in database.")
+            return encrypted_value
+        else:
+            error_msg = f"Encryption failed for value: {value}. Status code: {response.status_code}"
+            print(f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')} - {error_msg}")
+            raise Exception(error_msg)
+    except Exception as e:
+        print(f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')} - Error during encryption: {e}")
+        raise
+
+def generate_token():
+    """Generates a new authentication token and stores it in the database."""
+    global TOKEN
+    print_debug_line()
+    current_time = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+    print(f"{current_time} - Starting token generation process")
+    
+    encrypted_user = encrypt_value(USER_ID, "USER_ID")
+    encrypted_password = encrypt_value(PASSWORD, "PASSWORD")
+    encrypted_apikey = encrypt_value(API_KEY, "API_KEY")
+
+    if not encrypted_user or not encrypted_password:
+        error_msg = "Encryption failed. Cannot generate token."
+        print(f"{current_time} - {error_msg}")
+        raise Exception(error_msg)
+
+    headers = {"ApiKey": encrypted_apikey}
+    payload = {
+        "UserId": encrypted_user,
+        "Password": encrypted_password
+    }
+
+    try:
+        print(f"{current_time} - Calling GenerateToken API...")
+        response = requests.post(BASE_URL + "GenerateToken", json=payload, headers=headers, timeout=10)
+        if response.status_code == 200 and response.json().get("Status") == "1":
+            TOKEN = response.json().get("Token")
+            store_in_db("TOKEN", token=TOKEN)
+            print(f"{current_time} - New Token Generated and stored in database")
+            print(f"TOKEN VALUE: {TOKEN}")
+        else:
+            error_msg = f"Failed to generate token. Response: {response.json()}"
+            print(f"{current_time} - {error_msg}")
+            raise Exception(error_msg)
+    except Exception as e:
+        print(f"{current_time} - Error generating token: {e}")
+        raise
+    finally:
+        print_debug_line()
+
+def fetch_terminal_data():
+    """Fetches terminal data using the latest token."""
+    global TOKEN
+    print_debug_line()
+    current_time = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+    print(f"{current_time} - Starting data fetch process")
+    
+    if not TOKEN:
+        print(f"{current_time} - No valid token found. Fetching new token...")
+        generate_token()
+
+    # Use the encrypted API key from the database
+    encrypted_apikey = get_from_db("API_KEY")
+    if not encrypted_apikey:
+        error_msg = "Failed to retrieve encrypted API key."
+        print(f"{current_time} - {error_msg}")
+        raise Exception(error_msg)
+
+    if not TOKEN:
+        error_msg = "Token is still missing after generation."
+        print(f"{current_time} - {error_msg}")
+        raise Exception(error_msg)
+
+    url = BASE_URL + "GetSequenceData"
+    payload = {"VendorCode": VENDOR_CODE, "TermId": TERM_IDS}
+    headers = {"ApiKey": encrypted_apikey, "authToken": TOKEN}
+
+    try:
+        print(f"{current_time} - Calling GetSequenceData API...")
+        response = requests.post(url, json=payload, headers=headers, timeout=10)
+        print(f"{current_time} - API Response Status Code:", response.status_code)
+        
+        if response.status_code == 200 and response.json().get("Status") == "1":
+            data = response.json().get("Data", [])
+            if not data:
+                print(f"{current_time} - API returned empty data")
+                return None
+                
+            # CRITICAL: Store data before acknowledging API
+            if not store_new_data_in_db(data):
+                raise Exception("Data storage failed - not acknowledging API call")
+                
+            print(f"{current_time} - Data secured for PSN: {data[0]['PSN']}")
+            return data
+            
+        error_msg = f"Error fetching terminal data: {response.json()}"
+        print(f"{current_time} - {error_msg}")
+        raise Exception(error_msg)
+        
+    except Exception as e:
+        print(f"{current_time} - Error fetching data: {e}")
+        raise
+    finally:
+        print_debug_line()
+
+def store_new_data_in_db(data):
+    """Stores all fetched data in the terminal_data table with buffer fallback."""
+    current_time = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+    
+    # Separate valid and rejected records
+    valid_records = []
+    rejected_records = []
+    
+    for record in data:
+        if record.get("OK_NG", "").startswith("NG:"):
+            # Extract error reason and ensure record has required fields
+            error_reason = record["OK_NG"][3:].strip()  # Remove 'NG:' prefix
+            if not all(field in record for field in ["TERM_ID", "PSN"]):
+                print(f"{current_time} - Rejected record missing required fields: {record}")
+                continue
+            rejected_records.append((record, error_reason))
+        else:
+            valid_records.append(record)
+    
+    # Process rejected records first
+    if rejected_records:
+        print(f"{current_time} - Found {len(rejected_records)} rejected records")
+        for record, error_reason in rejected_records:
+            try:
+                if not store_rejected_data(record, error_reason):
+                    print(f"{current_time} - Failed to store rejected record for PSN: {record.get('PSN', '')}")
+                else:
+                    print(f"{current_time} - Successfully stored rejected record for PSN: {record.get('PSN', '')}")
+            except Exception as e:
+                print(f"{current_time} - Error processing rejected record: {e}")
+        
+        # After storing rejected records, enforce 200 row limit
+        try:
+            conn = pyodbc.connect(
+                f"DRIVER={DB_CONFIG['driver']};"
+                f"SERVER={DB_CONFIG['server']};"
+                f"DATABASE={DB_CONFIG['database']};"
+                f"UID={DB_CONFIG['username']};"
+                f"PWD={DB_CONFIG['password']}"
+            )
+            cursor = conn.cursor()
+            cursor.execute("SELECT COUNT(*) FROM rejected_data")
+            row_count = cursor.fetchone()[0]
+            if row_count >= 200:
+                print(f"{current_time} - Found {row_count} rows in rejected_data, deleting oldest {row_count-200} rows")
+                cursor.execute("""
+                    DELETE FROM rejected_data 
+                    WHERE id IN (
+                        SELECT TOP (?) id FROM rejected_data 
+                        ORDER BY created_at ASC
+                    )
+                """, (row_count-200,))
+                conn.commit()
+        except Exception as e:
+            print(f"{current_time} - Error cleaning rejected_data table: {e}")
+    
+    # If no valid records, return True since we handled the rejects
+    if not valid_records:
+        print(f"{current_time} - No valid records to store")
+        return True
+    
+    # Attempt SQL storage for valid records
+    for attempt in range(MAX_DB_RETRIES):
+        try:
+            conn = pyodbc.connect(
+                f"DRIVER={DB_CONFIG['driver']};"
+                f"SERVER={DB_CONFIG['server']};"
+                f"DATABASE={DB_CONFIG['database']};"
+                f"UID={DB_CONFIG['username']};"
+                f"PWD={DB_CONFIG['password']}"
+            )
+            cursor = conn.cursor()
+
+            # Try with new schema first
+            try:
+                for record in valid_records:
+                    cursor.execute("""
+                        INSERT INTO terminal_data (
+                            ID, TERM_ID, PSN, ADD_PSN, VIN_NO, MODEL, MODEL_DESC, COLOR_CODE,
+                            MSGN_CMNTS1, VAL1, MSGN_CMNTS2, VAL2, MSGN_CMNTS3, VAL3,
+                            MSGN_CMNTS4, VAL4, OK_NG, created_at, updated_at
+                        )
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """, (
+                        record["ID"], record["TERM_ID"], record["PSN"], record["ADD_PSN"], record["VIN_NO"],
+                        record["MODEL"], record["MODEL_DESC"], record["COLOR_CODE"],
+                        record["MSGN_CMNTS1"], record["VAL1"], record["MSGN_CMNTS2"], record["VAL2"],
+                        record["MSGN_CMNTS3"], record["VAL3"], record["MSGN_CMNTS4"], record["VAL4"],
+                        record["OK_NG"], current_time, current_time
+                    ))
+
+                # After storing valid records, check terminal_data table count
+                try:
+                    cursor.execute("SELECT COUNT(*) FROM terminal_data")
+                    row_count = cursor.fetchone()[0]
+                    if row_count > 10:
+                        print(f"{current_time} - Found {row_count} rows in terminal_data, calling SORT_TERMINAL_DATA_SP")
+                        cursor.execute("EXEC Sort_Terminal_Data_SP")
+                        conn.commit()
+                except Exception as e:
+                    print(f"{current_time} - Error checking terminal_data table count: {e}")
+                
+                conn.commit()
+                print(f"{current_time} - Data successfully stored in SQL")
+                return True
+                
+            except pyodbc.Error as e:
+                conn.rollback()
+                print(f"{current_time} - New schema failed, trying legacy schema...")
+                # Try with legacy schema
+                try:
+                    cursor = conn.cursor()
+                    for record in valid_records:
+                        cursor.execute("""
+                            INSERT INTO terminal_data (
+                                ID, TERM_ID, PSN, ADD_PSN, VIN_NO, MODEL, MODEL_DESC, COLOR_CODE,
+                                MSGN_CMNTS1, VAL1, MSGN_CMNTS2, VAL2, MSGN_CMNTS3, VAL3,
+                                MSGN_CMNTS4, VAL4, OK_NG
+                            )
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """, (
+                            record["ID"], record["TERM_ID"], record["PSN"], record["ADD_PSN"], record["VIN_NO"],
+                            record["MODEL"], record["MODEL_DESC"], record["COLOR_CODE"],
+                            record["MSGN_CMNTS1"], record["VAL1"], record["MSGN_CMNTS2"], record["VAL2"],
+                            record["MSGN_CMNTS3"], record["VAL3"], record["MSGN_CMNTS4"], record["VAL4"],
+                            record["OK_NG"]
+                        ))
+
+                    # After storing valid records, check terminal_data table count
+                    try:
+                        cursor.execute("SELECT COUNT(*) FROM terminal_data")
+                        row_count = cursor.fetchone()[0]
+                        if row_count > 10:
+                            print(f"{current_time} - Found {row_count} rows in terminal_data, calling SORT_TERMINAL_DATA_SP")
+                            cursor.execute("EXEC Sort_Terminal_Data_SP")
+                            conn.commit()
+                    except Exception as e:
+                        print(f"{current_time} - Error checking terminal_data table count: {e}")
+                    
+                    conn.commit()
+                    print(f"{current_time} - Data successfully stored in SQL (legacy schema)")
+                    return True
+                    
+                except Exception as legacy_error:
+                    conn.rollback()
+                    print(f"{current_time} - Legacy schema failed: {legacy_error}")
+                    if attempt == MAX_DB_RETRIES - 1:
+                        raise
+                    time.sleep(DB_RETRY_DELAY)
+                    
+        except Exception as e:
+            print(f"{current_time} - SQL connection error: {e}")
+            if attempt == MAX_DB_RETRIES - 1:
+                # All SQL attempts failed, try buffering
+                if buffer_data_with_retry(valid_records):
+                    raise Exception("Data buffered but SQL insertion failed")
+                else:
+                    raise Exception("All storage options failed - data may be lost")
+            time.sleep(DB_RETRY_DELAY)
+            
+        finally:
+            if 'conn' in locals():
+                conn.close()              
+def store_rejected_data(record, error_reason):
+    """Store rejected records with FIFO cleanup when reaching 200 rows"""
+    try:
+        conn = pyodbc.connect(
+            f"DRIVER={DB_CONFIG['driver']};"
+            f"SERVER={DB_CONFIG['server']};"
+            f"DATABASE={DB_CONFIG['database']};"
+            f"UID={DB_CONFIG['username']};"
+            f"PWD={DB_CONFIG['password']}"
+        )
+        cursor = conn.cursor()
+        
+        # Start transaction
+        cursor.execute("BEGIN TRANSACTION")
+        
+        # Get accurate count with table lock
+        cursor.execute("SELECT COUNT(*) FROM rejected_data WITH (TABLOCK)")
+        current_count = cursor.fetchone()[0]
+        
+        # Delete oldest row if at or over limit
+        if current_count >= REJECTED_TABLE_MAX_ROWS:
+            deleted = cursor.execute("""
+                DELETE TOP (1) FROM rejected_data 
+                WHERE ID IN (
+                    SELECT TOP 1 ID FROM rejected_data 
+                    ORDER BY created_at ASC
+                )""").rowcount
+            if deleted > 0:
+                print(f"Deleted oldest rejected record to maintain FIFO limit of {REJECTED_TABLE_MAX_ROWS}")
+        
+        # Insert new rejected record
+        cursor.execute("""
+            INSERT INTO rejected_data (
+                TERM_ID, PSN, ADD_PSN, VIN_NO, MODEL, MODEL_DESC, COLOR_CODE,
+                MSGN_CMNTS1, VAL1, MSGN_CMNTS2, VAL2, MSGN_CMNTS3, VAL3,
+                MSGN_CMNTS4, VAL4, OK_NG, error_reason, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, GETDATE())
+        """, (
+            record.get("TERM_ID", ""), 
+            record.get("PSN", ""), 
+            record.get("ADD_PSN", ""), 
+            record.get("VIN_NO", ""),
+            record.get("MODEL", ""), 
+            record.get("MODEL_DESC", ""), 
+            record.get("COLOR_CODE", ""),
+            record.get("MSGN_CMNTS1", ""), 
+            record.get("VAL1", ""), 
+            record.get("MSGN_CMNTS2", ""), 
+            record.get("VAL2", ""),
+            record.get("MSGN_CMNTS3", ""), 
+            record.get("VAL3", ""), 
+            record.get("MSGN_CMNTS4", ""), 
+            record.get("VAL4", ""),
+            record.get("OK_NG", ""), 
+            error_reason
+        ))
+        
+        conn.commit()
+        print(f"Stored rejected record for PSN: {record.get('PSN', '')}")
+        return True
+        
+    except Exception as e:
+        print(f"Error storing rejected data: {str(e)}")
+        print(traceback.format_exc())
+        if 'conn' in locals():
+            conn.rollback()
+        return False
+    finally:
+        if 'conn' in locals():
+            conn.close()
+
+def route_data_based_on_status(data, status):
+    """Route data to appropriate table based on OK_NG status"""
+    try:
+        if status == "OK":
+            return store_in_terminal_data(data)
+        elif "NG: EMPTY DATA ERROR" in status:
+            return store_rejected_data(data, status)
+        else:
+            return buffer_data_with_retry(data)
+    except Exception as e:
+        print(f"Error routing data: {e}")
+        return False
+
+def check_row_limits_and_call_sp():
+    """Check row counts and call stored procedure if needed"""
+    try:
+        conn = pyodbc.connect(
+            f"DRIVER={DB_CONFIG['driver']};"
+            f"SERVER={DB_CONFIG['server']};"
+            f"DATABASE={DB_CONFIG['database']};"
+            f"UID={DB_CONFIG['username']};"
+            f"PWD={DB_CONFIG['password']}"
+        )
+        cursor = conn.cursor()
+        
+        # Check terminal_data rows
+        cursor.execute("SELECT COUNT(*) FROM terminal_data")
+        terminal_count = cursor.fetchone()[0]
+        
+        if terminal_count > 16:
+            # Get SP name from config
+            sp_name = get_sp_name_from_config()
+            if sp_name:
+                cursor.execute(f"EXEC {sp_name}")
+                conn.commit()
+                
+        return True
+    except Exception as e:
+        print(f"Error checking row limits: {e}")
+        return False
+    finally:
+        if 'conn' in locals():
+            conn.close()
+
+def get_sp_name_from_config():
+    """Get stored procedure name from config"""
+    try:
+        # This would come from a config file or UI input
+        return "sp_process_terminal_data"  # Default value
+    except:
+        return None
+
+def handle_database_connection_error():
+    """Properly handle database credential errors"""
+    print("Database credentials are invalid or connection failed")
+    # Implement proper logging and notification
+    # Could also implement retry with backoff
+    return False
+
+def initialize():
+    """Initializes the script by checking/updating tables and retrieving the token."""
+    current_time = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+    print(f"{current_time} - Initialize script")
+    
+    # Ensure directories exist
+    ensure_directory(BUFFER_DIR)
+    ensure_directory(BACKUP_BUFFER_DIR)
+    
+    # Check/update tables
+    print(f"{current_time} - Checking/updating tables...")
+    check_and_update_tables()
+    
+    # Initialize token
+    global TOKEN
+    print(f"{current_time} - Check token in DB")
+    TOKEN = get_from_db("TOKEN")
+    if TOKEN:
+        print(f"{current_time} - Token found in DB")
+    else:
+        print(f"{current_time} - Token not found in DB, generating new token...")
+        generate_token()
+
+def main():
+    global API_PAUSED  # Declare global
+    API_PAUSED = False  # Reset on start
+    try:
+        initialize()
+        last_buffer_check = time.time() - BUFFER_RETRY_INTERVAL  # Force immediate check
+
+        while True:
+            current_time = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+            
+            # 1. Buffer Processing Phase
+            buffer_count = len(list(Path(BUFFER_DIR).glob(f"{BUFFER_FILE_PREFIX}*")))
+            
+            if buffer_count >= MAX_BUFFER_SIZE and not API_PAUSED:
+                API_PAUSED = True
+                print(f"\n=== BUFFER LIMIT REACHED ({buffer_count}/{MAX_BUFFER_SIZE}) ===")
+                print(f"{current_time} - PAUSING ALL API CALLS")
+            
+            if API_PAUSED:
+                while buffer_count > MIN_BUFFER_CLEARANCE:
+                    success, _ = process_buffered_data()
+                    if success > 0:
+                        buffer_count = len(list(Path(BUFFER_DIR).glob(f"{BUFFER_FILE_PREFIX}*")))
+                        print(f"{current_time} - Processing buffer: {buffer_count} remaining")
+                    time.sleep(BUFFER_CHECK_INTERVAL)
+                
+                API_PAUSED = False
+                print(f"{current_time} - BUFFER CLEARED")
+                print(f"=== RESUMING NORMAL OPERATION ===\n")
+            
+            # 2. API Call Phase (only when buffer empty and not paused)
+            if not API_PAUSED and buffer_count == MIN_BUFFER_CLEARANCE:
+                try:
+                    terminal_data = fetch_terminal_data()
+                    if terminal_data:
+                        print(f"{current_time} - Processing new API data")
+                except Exception as e:
+                    print(f"{current_time} - Error in main loop: {e}")
+                    print(traceback.format_exc())
+                    
+            print(f"{current_time} - Data fetch cycle completed. Waiting for next cycle...")
+            time.sleep(1)
+
+    except KeyboardInterrupt:
+        print(f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')} - Script stopped by user.")
+    except Exception as e:
+        print(f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')} - Fatal error occurred: {e}")
+        print(traceback.format_exc())
+    finally:
+        input(f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')} - Press Enter to exit...")
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        print("\nShutting down gracefully...")
+    except Exception as e:
+        print(f"Unexpected error: {e}")
+        time.sleep(2)
