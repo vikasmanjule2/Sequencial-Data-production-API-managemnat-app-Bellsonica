@@ -1,100 +1,62 @@
 """
 Setup script for the API Management System application.
-This script creates an executable using PyInstaller and packages it with an installer.
+This script creates an executable using PyInstaller and packages it with NSIS installer.
 """
 import os
 import sys
-import subprocess
 import shutil
-import platform
-from pathlib import Path
+import subprocess
 from datetime import datetime
 
-# Application info
+# Application information
 APP_NAME = "API Management System"
 VERSION = "1.0.0"
 AUTHOR = "Bellsonica IT Team"
 DESCRIPTION = "A desktop application for managing API data integration."
-ICON_FILE = "assets/icon.ico"  # Create this icon file if it doesn't exist
 
-# Directory info
-ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
-BUILD_DIR = os.path.join(ROOT_DIR, "build")
-DIST_DIR = os.path.join(ROOT_DIR, "dist")
-INSTALLER_DIR = os.path.join(ROOT_DIR, "installer")
+# Directories
+DIST_DIR = "dist"
+BUILD_DIR = "build"
+INSTALLER_DIR = "installer"
+ASSETS_DIR = "assets"
 
-# PyInstaller options
-PYINSTALLER_OPTS = [
-    "--name", APP_NAME,
-    "--onedir",  # Create a directory with all files
-    "--windowed",  # Don't show console window (for GUI apps)
-    "--clean",  # Clean PyInstaller cache
-    "--noconfirm",  # Don't ask for confirmation
-    "--add-data", "assets;assets",  # Add assets folder
-    "--hidden-import", "PyQt5.QtSvg",  # Add hidden imports
-    "--hidden-import", "matplotlib",
-    "--hidden-import", "pyodbc",
-    "--log-level", "INFO",
-]
+# Ensure directories exist
+os.makedirs(DIST_DIR, exist_ok=True)
+os.makedirs(BUILD_DIR, exist_ok=True)
+os.makedirs(INSTALLER_DIR, exist_ok=True)
+os.makedirs(ASSETS_DIR, exist_ok=True)
 
-# Add icon if it exists
-if os.path.exists(os.path.join(ROOT_DIR, ICON_FILE)):
-    PYINSTALLER_OPTS.extend(["--icon", ICON_FILE])
+def create_icon():
+    """Create an icon file if it doesn't exist"""
+    icon_path = os.path.join(ASSETS_DIR, "icon.ico")
+    if not os.path.exists(icon_path):
+        try:
+            from PIL import Image, ImageDraw
+            
+            # Create a blue square icon
+            img = Image.new('RGBA', (256, 256), color=(25, 118, 210, 255))
+            draw = ImageDraw.Draw(img)
+            
+            # Add some simple design
+            draw.rectangle([(40, 40), (216, 216)], outline=(255, 255, 255, 255), width=8)
+            draw.rectangle([(80, 80), (176, 176)], fill=(255, 255, 255, 255))
+            
+            img.save(icon_path)
+            print(f"Created icon at {icon_path}")
+        except ImportError:
+            print("PIL not available. Using default icon.")
 
-# Main setup script
-def main():
-    print(f"Setting up {APP_NAME} v{VERSION}")
-    
-    # Ensure build and dist directories exist and are clean
-    clean_directories()
-    
-    # Get requirements
-    requirements = get_requirements()
-    
-    # Create installer directory
-    os.makedirs(INSTALLER_DIR, exist_ok=True)
-    
-    # Create README file
-    create_readme()
-    
-    # Create batch file for easy execution
-    create_batch_file()
-    
-    # Create an executable
-    create_executable()
-    
-    # Create NSIS installer script (Windows only)
-    if platform.system() == "Windows":
-        create_nsis_installer()
-        
-    print(f"\n{APP_NAME} v{VERSION} setup completed!")
-    print(f"Executable created in: {DIST_DIR}\\{APP_NAME}")
-    if platform.system() == "Windows":
-        print(f"Installer script created in: {INSTALLER_DIR}\\installer.nsi")
-        print("To create the installer, run the NSIS compiler on the installer script.")
-    
 def clean_directories():
     """Clean build and dist directories"""
     print("Cleaning build and dist directories...")
     
-    for directory in [BUILD_DIR, DIST_DIR]:
-        if os.path.exists(directory):
-            shutil.rmtree(directory)
-        os.makedirs(directory)
-
-def get_requirements():
-    """Get requirements from the installed packages"""
-    print("Analyzing requirements...")
+    if os.path.exists(BUILD_DIR):
+        shutil.rmtree(BUILD_DIR)
+    os.makedirs(BUILD_DIR, exist_ok=True)
     
-    requirements = [
-        "pyqt5",
-        "pyodbc",
-        "matplotlib",
-        "requests",
-        "pyinstaller",
-    ]
-    
-    return requirements
+    if os.path.exists(DIST_DIR):
+        shutil.rmtree(DIST_DIR)
+    os.makedirs(DIST_DIR, exist_ok=True)
 
 def create_readme():
     """Create a README file"""
@@ -134,135 +96,162 @@ For support, please contact {AUTHOR}.
 Copyright © {datetime.now().year} Bellsonica. All rights reserved.
 """
     
-    with open(os.path.join(ROOT_DIR, "README.md"), "w") as f:
+    with open("README.md", "w") as f:
         f.write(readme_content)
-
-def create_batch_file():
-    """Create a batch file for easy execution"""
-    print("Creating batch file...")
-    
-    batch_content = f"""@echo off
-echo Starting {APP_NAME}...
-python main.py
-pause
-"""
-    
-    with open(os.path.join(ROOT_DIR, "run.bat"), "w") as f:
-        f.write(batch_content)
 
 def create_executable():
     """Create an executable using PyInstaller"""
     print("Creating executable...")
     
-    # Add main.py as the entry point
-    command = [
+    icon_path = os.path.join(ASSETS_DIR, "icon.ico")
+    
+    # PyInstaller command
+    cmd = [
         "pyinstaller",
-        *PYINSTALLER_OPTS,
-        os.path.join(ROOT_DIR, "main.py")
+        "--name", APP_NAME,
+        "--onedir",
+        "--windowed",
+        "--clean",
+        "--noconfirm",
+        "--add-data", f"{ASSETS_DIR};{ASSETS_DIR}"
     ]
     
+    # Add icon if it exists
+    if os.path.exists(icon_path):
+        cmd.extend(["--icon", icon_path])
+    
+    # Add the main script
+    cmd.append("api_manager_app.py")
+    
     # Run PyInstaller
-    subprocess.run(command, check=True)
+    subprocess.run(cmd, check=True)
 
 def create_nsis_installer():
     """Create an NSIS installer script"""
     print("Creating NSIS installer script...")
     
-    nsis_content = f"""
-; {APP_NAME} Installer
-; Generated by setup.py
+    nsis_script = f"""
+; {APP_NAME} Installer Script
+; Generated on {datetime.now().strftime('%Y-%m-%d')}
 
-; Define application name and version
-!define APPNAME "{APP_NAME}"
-!define APPVERSION "{VERSION}"
-!define COMPANYNAME "Bellsonica"
-!define DESCRIPTION "{DESCRIPTION}"
-!define VERSIONMAJOR 1
-!define VERSIONMINOR 0
-!define VERSIONBUILD 0
+; Define constants
+!define PRODUCT_NAME "{APP_NAME}"
+!define PRODUCT_VERSION "{VERSION}"
+!define PRODUCT_PUBLISHER "{AUTHOR}"
+!define PRODUCT_DESCRIPTION "{DESCRIPTION}"
+!define PRODUCT_WEB_SITE "https://www.bellsonica.com"
+!define PRODUCT_UNINST_KEY "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${{PRODUCT_NAME}}"
+!define PRODUCT_UNINST_ROOT_KEY "HKLM"
 
 ; Include Modern UI
 !include "MUI2.nsh"
 
-; Set compression method
-SetCompressor /SOLID lzma
-
-; General configuration
-Name "${{APPNAME}} ${{APPVERSION}}"
-OutFile "${{APPNAME}}_v${{APPVERSION}}_Setup.exe"
-InstallDir "$PROGRAMFILES\\${{COMPANYNAME}}\\${{APPNAME}}"
-InstallDirRegKey HKLM "Software\\${{COMPANYNAME}}\\${{APPNAME}}" "Install_Dir"
-RequestExecutionLevel admin
-
-; Modern UI configuration
+; MUI Settings
 !define MUI_ABORTWARNING
-!define MUI_ICON "{ICON_FILE}"
-!define MUI_UNICON "{ICON_FILE}"
-!define MUI_WELCOMEPAGE_TITLE "${{APPNAME}} ${{APPVERSION}} Setup"
-!define MUI_WELCOMEPAGE_TEXT "Welcome to the ${{APPNAME}} ${{APPVERSION}} setup wizard.$\\r$\\n$\\r$\\nThis will install ${{APPNAME}} on your computer.$\\r$\\n$\\r$\\n${{DESCRIPTION}}$\\r$\\n$\\r$\\nClick Next to continue."
-!define MUI_FINISHPAGE_NOAUTOCLOSE
-!define MUI_FINISHPAGE_RUN "$INSTDIR\\${{APPNAME}}.exe"
-!define MUI_FINISHPAGE_RUN_TEXT "Launch ${{APPNAME}}"
+!define MUI_ICON "{ASSETS_DIR}\\icon.ico"
+!define MUI_UNICON "{ASSETS_DIR}\\icon.ico"
 
-; Pages
+; Welcome page
 !insertmacro MUI_PAGE_WELCOME
+
+; License page
 !insertmacro MUI_PAGE_LICENSE "README.md"
+
+; Directory page
 !insertmacro MUI_PAGE_DIRECTORY
+
+; Instfiles page
 !insertmacro MUI_PAGE_INSTFILES
+
+; Finish page
+!define MUI_FINISHPAGE_RUN "$INSTDIR\\{APP_NAME}.exe"
 !insertmacro MUI_PAGE_FINISH
 
+; Uninstaller pages
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 
-; Languages
+; Language files
 !insertmacro MUI_LANGUAGE "English"
 
-; Installer sections
-Section "Install"
+; Installer settings
+Name "${{PRODUCT_NAME}} ${{PRODUCT_VERSION}}"
+OutFile "{INSTALLER_DIR}\\{APP_NAME}_Setup.exe"
+InstallDir "$PROGRAMFILES\\{APP_NAME}"
+ShowInstDetails show
+ShowUnInstDetails show
+
+Section "MainSection" SEC01
     SetOutPath "$INSTDIR"
+    SetOverwrite ifnewer
     
     ; Copy all files from dist directory
-    File /r "dist\\${{APPNAME}}\\*.*"
-    
-    ; Write the installation path into the registry
-    WriteRegStr HKLM "Software\\${{COMPANYNAME}}\\${{APPNAME}}" "Install_Dir" "$INSTDIR"
-    
-    ; Write the uninstall keys for Windows
-    WriteRegStr HKLM "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${{APPNAME}}" "DisplayName" "${{APPNAME}}"
-    WriteRegStr HKLM "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${{APPNAME}}" "DisplayVersion" "${{APPVERSION}}"
-    WriteRegStr HKLM "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${{APPNAME}}" "Publisher" "${{COMPANYNAME}}"
-    WriteRegStr HKLM "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${{APPNAME}}" "DisplayIcon" "$INSTDIR\\${{APPNAME}}.exe"
-    WriteRegStr HKLM "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${{APPNAME}}" "UninstallString" '"$INSTDIR\\uninstall.exe"'
-    WriteRegDWORD HKLM "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${{APPNAME}}" "NoModify" 1
-    WriteRegDWORD HKLM "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${{APPNAME}}" "NoRepair" 1
-    
-    ; Create uninstaller
-    WriteUninstaller "$INSTDIR\\uninstall.exe"
+    File /r "dist\\{APP_NAME}\\*.*"
     
     ; Create shortcuts
-    CreateDirectory "$SMPROGRAMS\\${{COMPANYNAME}}"
-    CreateShortcut "$SMPROGRAMS\\${{COMPANYNAME}}\\${{APPNAME}}.lnk" "$INSTDIR\\${{APPNAME}}.exe" "" "$INSTDIR\\${{APPNAME}}.exe" 0
-    CreateShortcut "$DESKTOP\\${{APPNAME}}.lnk" "$INSTDIR\\${{APPNAME}}.exe" "" "$INSTDIR\\${{APPNAME}}.exe" 0
+    CreateDirectory "$SMPROGRAMS\\{APP_NAME}"
+    CreateShortcut "$SMPROGRAMS\\{APP_NAME}\\{APP_NAME}.lnk" "$INSTDIR\\{APP_NAME}.exe"
+    CreateShortcut "$DESKTOP\\{APP_NAME}.lnk" "$INSTDIR\\{APP_NAME}.exe"
+    
+    ; Write uninstaller
+    WriteUninstaller "$INSTDIR\\uninstall.exe"
+    
+    ; Write registry keys for uninstaller
+    WriteRegStr ${{PRODUCT_UNINST_ROOT_KEY}} "${{PRODUCT_UNINST_KEY}}" "DisplayName" "${{PRODUCT_NAME}}"
+    WriteRegStr ${{PRODUCT_UNINST_ROOT_KEY}} "${{PRODUCT_UNINST_KEY}}" "DisplayVersion" "${{PRODUCT_VERSION}}"
+    WriteRegStr ${{PRODUCT_UNINST_ROOT_KEY}} "${{PRODUCT_UNINST_KEY}}" "Publisher" "${{PRODUCT_PUBLISHER}}"
+    WriteRegStr ${{PRODUCT_UNINST_ROOT_KEY}} "${{PRODUCT_UNINST_KEY}}" "DisplayIcon" "$INSTDIR\\{APP_NAME}.exe"
+    WriteRegStr ${{PRODUCT_UNINST_ROOT_KEY}} "${{PRODUCT_UNINST_KEY}}" "UninstallString" "$INSTDIR\\uninstall.exe"
+    WriteRegDWORD ${{PRODUCT_UNINST_ROOT_KEY}} "${{PRODUCT_UNINST_KEY}}" "NoModify" 1
+    WriteRegDWORD ${{PRODUCT_UNINST_ROOT_KEY}} "${{PRODUCT_UNINST_KEY}}" "NoRepair" 1
 SectionEnd
 
-; Uninstaller section
 Section "Uninstall"
-    ; Remove registry keys
-    DeleteRegKey HKLM "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${{APPNAME}}"
-    DeleteRegKey HKLM "Software\\${{COMPANYNAME}}\\${{APPNAME}}"
-    
     ; Remove shortcuts
-    Delete "$SMPROGRAMS\\${{COMPANYNAME}}\\${{APPNAME}}.lnk"
-    RMDir "$SMPROGRAMS\\${{COMPANYNAME}}"
-    Delete "$DESKTOP\\${{APPNAME}}.lnk"
+    Delete "$SMPROGRAMS\\{APP_NAME}\\{APP_NAME}.lnk"
+    Delete "$DESKTOP\\{APP_NAME}.lnk"
+    RMDir "$SMPROGRAMS\\{APP_NAME}"
     
-    ; Remove files and directories
+    ; Remove all installed files
     RMDir /r "$INSTDIR"
+    
+    ; Remove registry keys
+    DeleteRegKey ${{PRODUCT_UNINST_ROOT_KEY}} "${{PRODUCT_UNINST_KEY}}"
 SectionEnd
 """
     
     with open(os.path.join(INSTALLER_DIR, "installer.nsi"), "w") as f:
-        f.write(nsis_content)
+        f.write(nsis_script)
+    
+    print(f"NSIS installer script created at: {os.path.join(INSTALLER_DIR, 'installer.nsi')}")
+
+def main():
+    """Main function to build the application package"""
+    print(f"Building {APP_NAME} v{VERSION}")
+    
+    # Create icon
+    create_icon()
+    
+    # Clean directories
+    clean_directories()
+    
+    # Create README
+    create_readme()
+    
+    # Create executable
+    create_executable()
+    
+    # Create NSIS installer script
+    create_nsis_installer()
+    
+    print("\nBuild completed!")
+    print(f"Executable created in: {os.path.join(DIST_DIR, APP_NAME)}")
+    print(f"NSIS installer script created in: {os.path.join(INSTALLER_DIR, 'installer.nsi')}")
+    print("\nTo create the installer:")
+    print("1. Install NSIS (Nullsoft Scriptable Install System) if not already installed")
+    print("2. Right-click on the installer.nsi file and select 'Compile NSIS Script'")
+    print("   Alternatively, use the NSIS makensis.exe command line tool")
+    print(f"3. The installer will be created at: {os.path.join(INSTALLER_DIR, APP_NAME + '_Setup.exe')}")
 
 if __name__ == "__main__":
     main()
