@@ -1,527 +1,439 @@
-"""
-Dashboard widget for Bellsonica API Manager showing system status at a glance
-"""
-from PyQt5.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, 
-                            QPushButton, QFrame, QGridLayout, QSpacerItem,
-                            QSizePolicy)
-from PyQt5.QtCore import Qt, QTimer, pyqtSignal, QSize
-import api_core
-from utils.data_visualization import BufferGauge, ConnectionStatusIndicator, APIDataChart
-from utils.db_operations import DatabaseMonitor
-import threading
-import time
+import sys
+import logging
+from datetime import datetime
+from PyQt5.QtWidgets import (
+    QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, 
+    QLabel, QFrame, QPushButton, QProgressBar, 
+    QTableWidget, QTableWidgetItem, QHeaderView
+)
+from PyQt5.QtCore import Qt, QTimer, pyqtSlot
+from PyQt5.QtGui import QColor, QFont, QIcon, QPalette
 
-class StatusCard(QFrame):
-    """Widget for displaying a status metric card"""
-    
-    def __init__(self, title, value="0", footer="", parent=None):
-        super().__init__(parent)
-        self.setObjectName("dashboardCard")
-        self.setMinimumHeight(120)
+import matplotlib
+matplotlib.use('Qt5Agg')
+from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg as FigureCanvas
+from matplotlib.figure import Figure
+import matplotlib.pyplot as plt
+import matplotlib.dates as mdates
+from matplotlib.patches import Rectangle
+
+from ui.styles import (
+    PRIMARY_COLOR, SECONDARY_COLOR, SUCCESS_COLOR, 
+    WARNING_COLOR, DANGER_COLOR, INFO_COLOR
+)
+
+class DashboardWidget(QWidget):
+    def __init__(self, api_manager, db_manager, logger=None):
+        super().__init__()
         
-        # Main layout
-        layout = QVBoxLayout(self)
+        self.api_manager = api_manager
+        self.db_manager = db_manager
+        self.logger = logger or logging.getLogger(__name__)
+        
+        # Initialize data
+        self.buffer_history = []
+        self.buffer_timestamps = []
+        self.db_history = []
+        self.db_timestamps = []
+        
+        # Set up the UI
+        self.setup_ui()
+        
+        # Start timers
+        self.setup_timers()
+        
+        # Initial refresh
+        self.refresh_data()
+        
+    def setup_ui(self):
+        """Set up the dashboard UI"""
+        main_layout = QVBoxLayout(self)
+        
+        # Top section - Status Cards
+        status_layout = QHBoxLayout()
+        
+        # Create status cards
+        self.connection_card = self.create_status_card("Database Connection", "Unknown", INFO_COLOR)
+        self.buffer_card = self.create_status_card("Buffer Status", "0 files", INFO_COLOR)
+        self.api_card = self.create_status_card("API Status", "Unknown", INFO_COLOR)
+        self.token_card = self.create_status_card("API Token", "Unknown", INFO_COLOR)
+        
+        status_layout.addWidget(self.connection_card)
+        status_layout.addWidget(self.buffer_card)
+        status_layout.addWidget(self.api_card)
+        status_layout.addWidget(self.token_card)
+        
+        main_layout.addLayout(status_layout)
+        
+        # Middle section - Charts and Graphs
+        charts_layout = QHBoxLayout()
+        
+        # Buffer usage chart
+        buffer_chart_container = QFrame()
+        buffer_chart_container.setFrameShape(QFrame.StyledPanel)
+        buffer_chart_layout = QVBoxLayout(buffer_chart_container)
+        buffer_chart_layout.setContentsMargins(10, 10, 10, 10)
+        
+        buffer_title = QLabel("Buffer Usage History")
+        buffer_title.setAlignment(Qt.AlignCenter)
+        buffer_title.setStyleSheet("font-weight: bold; font-size: 14px;")
+        buffer_chart_layout.addWidget(buffer_title)
+        
+        self.buffer_figure = Figure(figsize=(5, 3), dpi=100)
+        self.buffer_canvas = FigureCanvas(self.buffer_figure)
+        buffer_chart_layout.addWidget(self.buffer_canvas)
+        
+        # Database activity chart
+        db_chart_container = QFrame()
+        db_chart_container.setFrameShape(QFrame.StyledPanel)
+        db_chart_layout = QVBoxLayout(db_chart_container)
+        db_chart_layout.setContentsMargins(10, 10, 10, 10)
+        
+        db_title = QLabel("Database Records")
+        db_title.setAlignment(Qt.AlignCenter)
+        db_title.setStyleSheet("font-weight: bold; font-size: 14px;")
+        db_chart_layout.addWidget(db_title)
+        
+        self.db_figure = Figure(figsize=(5, 3), dpi=100)
+        self.db_canvas = FigureCanvas(self.db_figure)
+        db_chart_layout.addWidget(self.db_canvas)
+        
+        charts_layout.addWidget(buffer_chart_container)
+        charts_layout.addWidget(db_chart_container)
+        
+        main_layout.addLayout(charts_layout)
+        
+        # Bottom section - Recent Data Tables
+        tables_layout = QHBoxLayout()
+        
+        # Recent Terminal Data
+        terminal_container = QFrame()
+        terminal_container.setFrameShape(QFrame.StyledPanel)
+        terminal_layout = QVBoxLayout(terminal_container)
+        terminal_layout.setContentsMargins(10, 10, 10, 10)
+        
+        terminal_title = QLabel("Recent Terminal Data")
+        terminal_title.setAlignment(Qt.AlignCenter)
+        terminal_title.setStyleSheet("font-weight: bold; font-size: 14px;")
+        terminal_layout.addWidget(terminal_title)
+        
+        self.terminal_table = QTableWidget(0, 5)
+        self.terminal_table.setHorizontalHeaderLabels(["ID", "PSN", "VIN", "Model", "Timestamp"])
+        self.terminal_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        terminal_layout.addWidget(self.terminal_table)
+        
+        # Recent Rejected Data
+        rejected_container = QFrame()
+        rejected_container.setFrameShape(QFrame.StyledPanel)
+        rejected_layout = QVBoxLayout(rejected_container)
+        rejected_layout.setContentsMargins(10, 10, 10, 10)
+        
+        rejected_title = QLabel("Recent Rejected Data")
+        rejected_title.setAlignment(Qt.AlignCenter)
+        rejected_title.setStyleSheet("font-weight: bold; font-size: 14px;")
+        rejected_layout.addWidget(rejected_title)
+        
+        self.rejected_table = QTableWidget(0, 5)
+        self.rejected_table.setHorizontalHeaderLabels(["ID", "PSN", "VIN", "Error Reason", "Timestamp"])
+        self.rejected_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        rejected_layout.addWidget(self.rejected_table)
+        
+        tables_layout.addWidget(terminal_container)
+        tables_layout.addWidget(rejected_container)
+        
+        main_layout.addLayout(tables_layout)
+        
+        # Add refresh button at the bottom
+        refresh_button = QPushButton("Refresh Dashboard")
+        refresh_button.clicked.connect(self.refresh_data)
+        main_layout.addWidget(refresh_button)
+        
+    def create_status_card(self, title, value, color):
+        """Create a status card widget"""
+        card = QFrame()
+        card.setFrameShape(QFrame.StyledPanel)
+        card.setAutoFillBackground(True)
+        
+        # Set card style
+        palette = card.palette()
+        palette.setColor(QPalette.Window, QColor(255, 255, 255))
+        card.setPalette(palette)
+        
+        layout = QVBoxLayout(card)
         layout.setContentsMargins(15, 15, 15, 15)
         
         # Title
-        self.title_label = QLabel(title)
-        self.title_label.setObjectName("cardTitle")
-        layout.addWidget(self.title_label)
+        title_label = QLabel(title)
+        title_label.setAlignment(Qt.AlignCenter)
+        title_label.setStyleSheet("font-weight: bold; font-size: 14px;")
         
         # Value
-        self.value_label = QLabel(value)
-        self.value_label.setObjectName("cardValue")
-        self.value_label.setAlignment(Qt.AlignCenter)
-        layout.addWidget(self.value_label)
+        value_label = QLabel(value)
+        value_label.setAlignment(Qt.AlignCenter)
+        value_label.setStyleSheet(f"color: {color}; font-weight: bold; font-size: 24px;")
         
-        # Footer
-        self.footer_label = QLabel(footer)
-        self.footer_label.setObjectName("cardFooter")
-        layout.addWidget(self.footer_label, 0, Qt.AlignRight)
+        # Store the value label to update it later
+        card.value_label = value_label
         
-    def update_value(self, value, footer=None):
-        """Update the card's value and optionally the footer"""
-        self.value_label.setText(str(value))
-        if footer is not None:
-            self.footer_label.setText(footer)
-
-class ConnectionStatusPanel(QFrame):
-    """Widget for displaying connection status indicators"""
+        layout.addWidget(title_label)
+        layout.addWidget(value_label)
+        
+        return card
     
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setObjectName("dashboardCard")
-        
-        # Main layout
-        layout = QVBoxLayout(self)
-        
-        # Title
-        title = QLabel("System Connection Status")
-        title.setObjectName("cardTitle")
-        layout.addWidget(title)
-        
-        # Grid for status indicators
-        grid = QGridLayout()
-        grid.setColumnStretch(1, 1)  # Make the label column stretch
-        layout.addLayout(grid)
-        
-        # Database connection
-        grid.addWidget(QLabel("Database:"), 0, 0)
-        self.db_status_label = QLabel("Unknown")
-        self.db_status_label.setObjectName("statusLabel")
-        self.db_status_indicator = ConnectionStatusIndicator()
-        
-        status_layout = QHBoxLayout()
-        status_layout.addWidget(self.db_status_indicator)
-        status_layout.addWidget(self.db_status_label, 1)
-        status_layout.setSpacing(5)
-        grid.addLayout(status_layout, 0, 1)
-        
-        # API connection
-        grid.addWidget(QLabel("API:"), 1, 0)
-        self.api_status_label = QLabel("Unknown")
-        self.api_status_label.setObjectName("statusLabel")
-        self.api_status_indicator = ConnectionStatusIndicator()
-        
-        status_layout = QHBoxLayout()
-        status_layout.addWidget(self.api_status_indicator)
-        status_layout.addWidget(self.api_status_label, 1)
-        status_layout.setSpacing(5)
-        grid.addLayout(status_layout, 1, 1)
-        
-        # Buffer status
-        grid.addWidget(QLabel("Buffer:"), 2, 0)
-        self.buffer_status_label = QLabel("Unknown")
-        self.buffer_status_label.setObjectName("statusLabel")
-        self.buffer_status_indicator = ConnectionStatusIndicator()
-        
-        status_layout = QHBoxLayout()
-        status_layout.addWidget(self.buffer_status_indicator)
-        status_layout.addWidget(self.buffer_status_label, 1)
-        status_layout.setSpacing(5)
-        grid.addLayout(status_layout, 2, 1)
-        
-        # Buttons for testing connections
-        button_layout = QHBoxLayout()
-        
-        self.test_db_button = QPushButton("Test DB")
-        self.test_api_button = QPushButton("Test API")
-        
-        button_layout.addWidget(self.test_db_button)
-        button_layout.addWidget(self.test_api_button)
-        button_layout.addStretch()
-        
-        layout.addLayout(button_layout)
-        
-        # Connect signals
-        self.test_db_button.clicked.connect(self.test_db_connection)
-        self.test_api_button.clicked.connect(self.test_api_connection)
-        
-        # Initialize status
-        self.update_db_status({"status": "unknown"})
-        self.update_api_status({"status": "unknown"})
-        self.update_buffer_status({"count": 0, "max": 100, "status": "unknown"})
-        
-    def update_db_status(self, status_data):
-        """Update database connection status display"""
-        status = status_data.get("status", "unknown")
-        
-        if status == "connected":
-            self.db_status_indicator.set_status("connected")
-            self.db_status_label.setText("Connected")
-            self.db_status_label.setProperty("statusLabel", "good")
-        elif status == "error":
-            self.db_status_indicator.set_status("error", status_data.get("error", ""))
-            self.db_status_label.setText("Error")
-            self.db_status_label.setProperty("statusLabel", "error")
-        else:
-            self.db_status_indicator.set_status("unknown")
-            self.db_status_label.setText("Unknown")
-            self.db_status_label.setProperty("statusLabel", "neutral")
-            
-        # Force style refresh
-        self.db_status_label.style().unpolish(self.db_status_label)
-        self.db_status_label.style().polish(self.db_status_label)
-        
-    def update_api_status(self, status_data):
-        """Update API connection status display"""
-        status = status_data.get("status", "unknown")
-        
-        if status == "connected":
-            self.api_status_indicator.set_status("connected")
-            self.api_status_label.setText("Connected")
-            self.api_status_label.setProperty("statusLabel", "good")
-        elif status == "error":
-            self.api_status_indicator.set_status("error", status_data.get("message", ""))
-            self.api_status_label.setText("Error")
-            self.api_status_label.setProperty("statusLabel", "error")
-        else:
-            self.api_status_indicator.set_status("unknown")
-            self.api_status_label.setText("Unknown")
-            self.api_status_label.setProperty("statusLabel", "neutral")
-            
-        # Force style refresh
-        self.api_status_label.style().unpolish(self.api_status_label)
-        self.api_status_label.style().polish(self.api_status_label)
-        
-    def update_buffer_status(self, status_data):
-        """Update buffer status display"""
-        count = status_data.get("count", 0)
-        max_count = status_data.get("max", 100)
-        status = status_data.get("status", "unknown")
-        
-        # Determine status based on buffer fullness
-        if status == "full":
-            self.buffer_status_indicator.set_status("error", "Buffer is full")
-            self.buffer_status_label.setText(f"Full ({count}/{max_count})")
-            self.buffer_status_label.setProperty("statusLabel", "error")
-        elif count > max_count * 0.8:
-            self.buffer_status_indicator.set_status("warning", "Buffer is nearly full")
-            self.buffer_status_label.setText(f"Warning ({count}/{max_count})")
-            self.buffer_status_label.setProperty("statusLabel", "warning")
-        elif count > 0:
-            self.buffer_status_indicator.set_status("connected", "Buffer has pending items")
-            self.buffer_status_label.setText(f"Active ({count}/{max_count})")
-            self.buffer_status_label.setProperty("statusLabel", "warning")
-        else:
-            self.buffer_status_indicator.set_status("connected", "Buffer is empty")
-            self.buffer_status_label.setText("Empty")
-            self.buffer_status_label.setProperty("statusLabel", "good")
-            
-        # Force style refresh
-        self.buffer_status_label.style().unpolish(self.buffer_status_label)
-        self.buffer_status_label.style().polish(self.buffer_status_label)
-        
-    def test_db_connection(self):
-        """Test database connection and update status"""
-        self.test_db_button.setEnabled(False)
-        self.db_status_label.setText("Testing...")
-        
-        # Run test in a separate thread to avoid freezing UI
-        def run_test():
-            status = api_core.test_db_connection()
-            # Use invokeMethod to safely update UI from another thread
-            from PyQt5.QtCore import QMetaObject, Qt, Q_ARG
-            QMetaObject.invokeMethod(self, "update_db_status", 
-                                    Qt.QueuedConnection,
-                                    Q_ARG(dict, status))
-            QMetaObject.invokeMethod(self.test_db_button, "setEnabled", 
-                                    Qt.QueuedConnection,
-                                    Q_ARG(bool, True))
-                                    
-        threading.Thread(target=run_test, daemon=True).start()
-        
-    def test_api_connection(self):
-        """Test API connection and update status"""
-        self.test_api_button.setEnabled(False)
-        self.api_status_label.setText("Testing...")
-        
-        # Run test in a separate thread to avoid freezing UI
-        def run_test():
-            status = api_core.test_api_connection()
-            # Use invokeMethod to safely update UI from another thread
-            from PyQt5.QtCore import QMetaObject, Qt, Q_ARG
-            QMetaObject.invokeMethod(self, "update_api_status", 
-                                    Qt.QueuedConnection,
-                                    Q_ARG(dict, status))
-            QMetaObject.invokeMethod(self.test_api_button, "setEnabled", 
-                                    Qt.QueuedConnection,
-                                    Q_ARG(bool, True))
-                                    
-        threading.Thread(target=run_test, daemon=True).start()
-
-class BufferStatusPanel(QFrame):
-    """Widget for displaying and managing buffer status"""
+    def setup_timers(self):
+        """Set up timers for periodic updates"""
+        # Timer for refreshing data every 30 seconds
+        self.refresh_timer = QTimer(self)
+        self.refresh_timer.timeout.connect(self.refresh_data)
+        self.refresh_timer.start(30000)  # 30 seconds
     
-    process_buffer_clicked = pyqtSignal()
-    clear_buffer_clicked = pyqtSignal()
-    
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setObjectName("dashboardCard")
-        
-        # Main layout
-        layout = QVBoxLayout(self)
-        
-        # Title
-        title = QLabel("Buffer Status")
-        title.setObjectName("cardTitle")
-        layout.addWidget(title)
-        
-        # Buffer gauge
-        self.buffer_gauge = BufferGauge()
-        layout.addWidget(self.buffer_gauge)
-        
-        # Buffer info panel
-        info_layout = QHBoxLayout()
-        
-        # Buffer status
-        self.buffer_status = QLabel("No data in buffer")
-        self.buffer_status.setObjectName("statusLabel")
-        self.buffer_status.setProperty("statusLabel", "good")
-        info_layout.addWidget(self.buffer_status, 1)
-        
-        # API status
-        self.api_status = QLabel("API Active")
-        self.api_status.setObjectName("statusLabel")
-        self.api_status.setProperty("statusLabel", "good")
-        info_layout.addWidget(self.api_status)
-        
-        layout.addLayout(info_layout)
-        
-        # Buttons
-        button_layout = QHBoxLayout()
-        
-        self.process_button = QPushButton("Process Buffer")
-        self.process_button.setProperty("success", "true")
-        self.clear_button = QPushButton("Clear Buffer")
-        self.clear_button.setProperty("danger", "true")
-        
-        button_layout.addWidget(self.process_button)
-        button_layout.addWidget(self.clear_button)
-        
-        layout.addLayout(button_layout)
-        
-        # Connect signals
-        self.process_button.clicked.connect(self.process_buffer_clicked)
-        self.clear_button.clicked.connect(self.clear_buffer_clicked)
-        
-        # Set initial state
-        self.update_buffer_state({"buffer_count": 0, "buffer_full": False, "api_paused": False})
-        
-    def update_buffer_state(self, buffer_stats):
-        """Update the buffer status display with current stats
-        
-        Args:
-            buffer_stats (dict): Buffer statistics from api_core.get_buffer_stats()
-        """
-        buffer_count = buffer_stats.get("buffer_count", 0)
-        buffer_full = buffer_stats.get("buffer_full", False)
-        api_paused = buffer_stats.get("api_paused", False)
-        
-        # Update gauge
-        self.buffer_gauge.set_values(buffer_count, api_core.MAX_BUFFER_SIZE)
-        
-        # Update buffer status text
-        if buffer_count == 0:
-            self.buffer_status.setText("No data in buffer")
-            self.buffer_status.setProperty("statusLabel", "good")
-        elif buffer_full:
-            self.buffer_status.setText(f"Buffer FULL ({buffer_count} items)")
-            self.buffer_status.setProperty("statusLabel", "error")
-        elif buffer_count > api_core.MAX_BUFFER_SIZE * 0.8:
-            self.buffer_status.setText(f"Buffer nearly full ({buffer_count} items)")
-            self.buffer_status.setProperty("statusLabel", "warning")
-        else:
-            self.buffer_status.setText(f"Buffer contains {buffer_count} items")
-            self.buffer_status.setProperty("statusLabel", "neutral")
+    @pyqtSlot()
+    def refresh_data(self):
+        """Refresh all data in the dashboard"""
+        self.logger.info("Refreshing dashboard data")
+        try:
+            # Update status cards
+            self.update_status_cards()
             
-        # Update API status
-        if api_paused:
-            self.api_status.setText("API PAUSED")
-            self.api_status.setProperty("statusLabel", "error")
-        else:
-            self.api_status.setText("API Active")
-            self.api_status.setProperty("statusLabel", "good")
+            # Update buffer history
+            self.update_buffer_history()
             
-        # Update button states
-        self.process_button.setEnabled(buffer_count > 0)
-        self.clear_button.setEnabled(buffer_count > 0)
-        
-        # Force style refresh for labels
-        self.buffer_status.style().unpolish(self.buffer_status)
-        self.buffer_status.style().polish(self.buffer_status)
-        self.api_status.style().unpolish(self.api_status)
-        self.api_status.style().polish(self.api_status)
-
-class DashboardWidget(QWidget):
-    """Main dashboard widget showing system status"""
+            # Update database tables
+            self.update_data_tables()
+            
+            # Update charts
+            self.update_charts()
+            
+        except Exception as e:
+            self.logger.error(f"Error refreshing dashboard: {e}")
     
-    process_buffer_requested = pyqtSignal()
-    clear_buffer_requested = pyqtSignal()
-    
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        
-        # Main layout
-        layout = QVBoxLayout(self)
-        
-        # Dashboard title
-        title = QLabel("System Dashboard")
-        title.setProperty("sectionHeader", "true")
-        layout.addWidget(title)
-        
-        # Top row with status cards
-        top_row = QHBoxLayout()
-        
-        # Processed count card
-        self.processed_card = StatusCard("Processed Records", "0", "Today: 0")
-        top_row.addWidget(self.processed_card)
-        
-        # Rejected count card
-        self.rejected_card = StatusCard("Rejected Records", "0", "Today: 0")
-        top_row.addWidget(self.rejected_card)
-        
-        # Last update card
-        self.last_update_card = StatusCard("Last Update", "Never", "")
-        top_row.addWidget(self.last_update_card)
-        
-        layout.addLayout(top_row)
-        
-        # Middle row with connection status and buffer status
-        middle_row = QHBoxLayout()
-        
-        # Connection status panel
-        self.connection_panel = ConnectionStatusPanel()
-        middle_row.addWidget(self.connection_panel)
-        
-        # Buffer status panel
-        self.buffer_panel = BufferStatusPanel()
-        middle_row.addWidget(self.buffer_panel)
-        
-        layout.addLayout(middle_row)
-        
-        # Bottom row with chart
-        bottom_row = QVBoxLayout()
-        
-        chart_title = QLabel("API Data Processing History")
-        chart_title.setProperty("sectionHeader", "true")
-        bottom_row.addWidget(chart_title)
-        
-        self.api_chart = APIDataChart(self, width=8, height=3)
-        bottom_row.addWidget(self.api_chart)
-        
-        layout.addLayout(bottom_row)
-        
-        # Add stretcher to fill any remaining space
-        layout.addStretch()
-        
-        # Connect signals
-        self.buffer_panel.process_buffer_clicked.connect(self.process_buffer_requested)
-        self.buffer_panel.clear_buffer_clicked.connect(self.clear_buffer_requested)
-        
-        # Setup update timer for stats
-        self.stats_timer = QTimer(self)
-        self.stats_timer.timeout.connect(self.update_dashboard_stats)
-        self.stats_timer.start(10000)  # Update every 10 seconds
-        
-        # Immediately load stats
-        self.update_dashboard_stats()
-        
-    def update_dashboard_stats(self):
-        """Update all dashboard statistics"""
-        # Run in background thread to avoid freezing UI
-        def update_stats():
+    def update_status_cards(self):
+        """Update the status cards with current information"""
+        try:
+            # Check database connection
             try:
-                # Get system stats from database
-                stats = api_core.get_system_stats()
-                
-                # Get buffer stats
-                buffer_stats = api_core.get_buffer_stats()
-                
-                # Get API history data
-                api_history = api_core.get_daily_api_stats(7)
-                
-                # Update UI on main thread
-                from PyQt5.QtCore import QMetaObject, Qt
-                
-                # Update cards
-                QMetaObject.invokeMethod(self, "update_stat_cards", 
-                                        Qt.QueuedConnection,
-                                        Q_ARG(dict, stats))
-                                        
-                # Update buffer panel
-                QMetaObject.invokeMethod(self, "update_buffer_panel", 
-                                        Qt.QueuedConnection,
-                                        Q_ARG(dict, buffer_stats))
-                                        
-                # Update connection panel - buffer status
-                QMetaObject.invokeMethod(self.connection_panel, "update_buffer_status", 
-                                        Qt.QueuedConnection,
-                                        Q_ARG(dict, {
-                                            "count": buffer_stats.get("buffer_count", 0),
-                                            "max": api_core.MAX_BUFFER_SIZE,
-                                            "status": "full" if buffer_stats.get("buffer_full", False) else "ok"
-                                        }))
-                                        
-                # Update chart
-                QMetaObject.invokeMethod(self, "update_chart", 
-                                        Qt.QueuedConnection,
-                                        Q_ARG(list, api_history))
-                                        
+                conn = self.db_manager.get_connection()
+                conn.close()
+                self.connection_card.value_label.setText("Connected")
+                self.connection_card.value_label.setStyleSheet(f"color: {SUCCESS_COLOR}; font-weight: bold; font-size: 24px;")
             except Exception as e:
-                api_core.log_message(f"Error updating dashboard stats: {e}", "ERROR")
-                
-        threading.Thread(target=update_stats, daemon=True).start()
-        
-    def update_stat_cards(self, stats):
-        """Update the dashboard statistic cards
-        
-        Args:
-            stats (dict): System statistics
-        """
-        # Update processed records card
-        self.processed_card.update_value(
-            stats.get("terminal_data_count", 0),
-            f"Today: {stats.get('today_terminal_count', 0)}"
-        )
-        
-        # Update rejected records card
-        self.rejected_card.update_value(
-            stats.get("rejected_data_count", 0),
-            f"Today: {stats.get('today_rejected_count', 0)}"
-        )
-        
-        # Update last update card
-        last_update = stats.get("last_terminal_data", "Never")
-        if last_update != "Never":
-            self.last_update_card.update_value(
-                last_update,
-                "Last record added"
-            )
-        else:
-            self.last_update_card.update_value("Never", "")
+                self.connection_card.value_label.setText("Disconnected")
+                self.connection_card.value_label.setStyleSheet(f"color: {DANGER_COLOR}; font-weight: bold; font-size: 24px;")
             
-    def update_buffer_panel(self, buffer_stats):
-        """Update the buffer status panel
+            # Get buffer stats
+            buffer_stats = self.api_manager.get_buffer_stats()
+            self.buffer_card.value_label.setText(f"{buffer_stats['total_files']} files")
+            
+            # Set color based on buffer usage
+            buffer_pct = buffer_stats['buffer_usage_percent']
+            if buffer_pct >= 80:
+                self.buffer_card.value_label.setStyleSheet(f"color: {DANGER_COLOR}; font-weight: bold; font-size: 24px;")
+            elif buffer_pct >= 50:
+                self.buffer_card.value_label.setStyleSheet(f"color: {WARNING_COLOR}; font-weight: bold; font-size: 24px;")
+            else:
+                self.buffer_card.value_label.setStyleSheet(f"color: {SUCCESS_COLOR}; font-weight: bold; font-size: 24px;")
+                
+            # API status
+            if buffer_stats['api_paused']:
+                self.api_card.value_label.setText("Paused")
+                self.api_card.value_label.setStyleSheet(f"color: {WARNING_COLOR}; font-weight: bold; font-size: 24px;")
+            else:
+                self.api_card.value_label.setText("Active")
+                self.api_card.value_label.setStyleSheet(f"color: {SUCCESS_COLOR}; font-weight: bold; font-size: 24px;")
+            
+            # Token status
+            token = self.db_manager.get_from_db("TOKEN")
+            if token:
+                self.token_card.value_label.setText("Valid")
+                self.token_card.value_label.setStyleSheet(f"color: {SUCCESS_COLOR}; font-weight: bold; font-size: 24px;")
+            else:
+                self.token_card.value_label.setText("Missing")
+                self.token_card.value_label.setStyleSheet(f"color: {DANGER_COLOR}; font-weight: bold; font-size: 24px;")
+                
+        except Exception as e:
+            self.logger.error(f"Error updating status cards: {e}")
+    
+    def update_buffer_stats(self, buffer_stats):
+        """Update buffer stats from external update"""
+        current_time = datetime.now()
         
-        Args:
-            buffer_stats (dict): Buffer statistics
-        """
-        self.buffer_panel.update_buffer_state(buffer_stats)
+        # Update buffer history
+        self.buffer_history.append(buffer_stats['total_files'])
+        self.buffer_timestamps.append(current_time)
         
-    def update_chart(self, api_history):
-        """Update the API data chart
+        # Keep only the last 20 entries
+        if len(self.buffer_history) > 20:
+            self.buffer_history = self.buffer_history[-20:]
+            self.buffer_timestamps = self.buffer_timestamps[-20:]
         
-        Args:
-            api_history (list): API history data
-        """
-        self.api_chart.plot_daily_data(api_history)
+        # Update the buffer chart
+        self.update_buffer_chart()
         
-    def handle_status_update(self, status_data):
-        """Handle status update from the API core
+        # Update buffer card
+        self.buffer_card.value_label.setText(f"{buffer_stats['total_files']} files")
         
-        Args:
-            status_data (dict): Status update data
-        """
-        update_type = status_data.get("type", "")
-        data = status_data.get("data", {})
-        
-        if update_type == "db_status":
-            self.connection_panel.update_db_status(data)
-        elif update_type == "api_status":
-            self.connection_panel.update_api_status(data)
-        elif update_type == "buffer_update":
-            self.connection_panel.update_buffer_status(data)
-            self.buffer_panel.update_buffer_state({
-                "buffer_count": data.get("count", 0),
-                "buffer_full": data.get("count", 0) >= data.get("max", 100),
-                "api_paused": api_core.API_PAUSED
-            })
-        elif update_type == "buffer_alert":
-            self.connection_panel.update_buffer_status(data)
-            self.buffer_panel.update_buffer_state({
-                "buffer_count": data.get("count", 0),
-                "buffer_full": data.get("status", "") == "full",
-                "api_paused": api_core.API_PAUSED
-            })
+        # Set color based on buffer usage
+        buffer_pct = buffer_stats['buffer_usage_percent']
+        if buffer_pct >= 80:
+            self.buffer_card.value_label.setStyleSheet(f"color: {DANGER_COLOR}; font-weight: bold; font-size: 24px;")
+        elif buffer_pct >= 50:
+            self.buffer_card.value_label.setStyleSheet(f"color: {WARNING_COLOR}; font-weight: bold; font-size: 24px;")
+        else:
+            self.buffer_card.value_label.setStyleSheet(f"color: {SUCCESS_COLOR}; font-weight: bold; font-size: 24px;")
+            
+        # API status
+        if buffer_stats['api_paused']:
+            self.api_card.value_label.setText("Paused")
+            self.api_card.value_label.setStyleSheet(f"color: {WARNING_COLOR}; font-weight: bold; font-size: 24px;")
+        else:
+            self.api_card.value_label.setText("Active")
+            self.api_card.value_label.setStyleSheet(f"color: {SUCCESS_COLOR}; font-weight: bold; font-size: 24px;")
+    
+    def update_buffer_history(self):
+        """Update buffer history data"""
+        try:
+            buffer_stats = self.api_manager.get_buffer_stats()
+            current_time = datetime.now()
+            
+            # Update buffer history
+            self.buffer_history.append(buffer_stats['total_files'])
+            self.buffer_timestamps.append(current_time)
+            
+            # Keep only the last 20 entries
+            if len(self.buffer_history) > 20:
+                self.buffer_history = self.buffer_history[-20:]
+                self.buffer_timestamps = self.buffer_timestamps[-20:]
+            
+            # Update DB stats history
+            db_stats = self.db_manager.get_db_stats()
+            self.db_history.append(db_stats['terminal_data_count'])
+            self.db_timestamps.append(current_time)
+            
+            # Keep only the last 20 entries
+            if len(self.db_history) > 20:
+                self.db_history = self.db_history[-20:]
+                self.db_timestamps = self.db_timestamps[-20:]
+                
+        except Exception as e:
+            self.logger.error(f"Error updating buffer history: {e}")
+    
+    def update_data_tables(self):
+        """Update the data tables with recent entries"""
+        try:
+            # Get recent terminal data
+            terminal_data = self.db_manager.get_terminal_data(limit=5, sort_by="created_at", sort_order="DESC")
+            
+            # Update terminal table
+            self.terminal_table.setRowCount(0)  # Clear table
+            for i, entry in enumerate(terminal_data['data']):
+                self.terminal_table.insertRow(i)
+                self.terminal_table.setItem(i, 0, QTableWidgetItem(str(entry['ID'])))
+                self.terminal_table.setItem(i, 1, QTableWidgetItem(entry['PSN']))
+                self.terminal_table.setItem(i, 2, QTableWidgetItem(entry['VIN_NO']))
+                self.terminal_table.setItem(i, 3, QTableWidgetItem(entry['MODEL']))
+                self.terminal_table.setItem(i, 4, QTableWidgetItem(
+                    entry['created_at'].strftime('%Y-%m-%d %H:%M:%S') if hasattr(entry['created_at'], 'strftime') else str(entry['created_at'])
+                ))
+            
+            # Get recent rejected data
+            rejected_data = self.db_manager.get_rejected_data(limit=5, sort_by="created_at", sort_order="DESC")
+            
+            # Update rejected table
+            self.rejected_table.setRowCount(0)  # Clear table
+            for i, entry in enumerate(rejected_data['data']):
+                self.rejected_table.insertRow(i)
+                self.rejected_table.setItem(i, 0, QTableWidgetItem(str(entry['ID'])))
+                self.rejected_table.setItem(i, 1, QTableWidgetItem(entry['PSN']))
+                self.rejected_table.setItem(i, 2, QTableWidgetItem(entry['VIN_NO']))
+                self.rejected_table.setItem(i, 3, QTableWidgetItem(entry['error_reason']))
+                self.rejected_table.setItem(i, 4, QTableWidgetItem(
+                    entry['created_at'].strftime('%Y-%m-%d %H:%M:%S') if hasattr(entry['created_at'], 'strftime') else str(entry['created_at'])
+                ))
+                
+        except Exception as e:
+            self.logger.error(f"Error updating data tables: {e}")
+    
+    def update_charts(self):
+        """Update both charts"""
+        self.update_buffer_chart()
+        self.update_db_chart()
+    
+    def update_buffer_chart(self):
+        """Update the buffer usage chart"""
+        try:
+            # Clear the figure
+            self.buffer_figure.clear()
+            
+            # If we have no data, skip
+            if not self.buffer_history:
+                return
+            
+            # Create plot
+            ax = self.buffer_figure.add_subplot(111)
+            
+            # Plot the data
+            ax.plot(self.buffer_timestamps, self.buffer_history, 'o-', color=PRIMARY_COLOR)
+            
+            # Add a horizontal line at the MAX_BUFFER_SIZE
+            ax.axhline(y=self.api_manager.MAX_BUFFER_SIZE, color='red', linestyle='--', alpha=0.7)
+            
+            # Format the x-axis
+            ax.xaxis.set_major_formatter(mdates.DateFormatter('%H:%M'))
+            self.buffer_figure.autofmt_xdate()
+            
+            # Add labels and title
+            ax.set_ylabel('Number of Files')
+            ax.grid(True, linestyle='--', alpha=0.6)
+            
+            # Fill the area under the curve
+            ax.fill_between(self.buffer_timestamps, self.buffer_history, alpha=0.2, color=PRIMARY_COLOR)
+            
+            # Add warning zones
+            # Yellow zone (50-80%)
+            warning_y = self.api_manager.MAX_BUFFER_SIZE * 0.5
+            danger_y = self.api_manager.MAX_BUFFER_SIZE * 0.8
+            
+            # Add colored background for danger zones
+            ax.axhspan(danger_y, self.api_manager.MAX_BUFFER_SIZE, 
+                      alpha=0.1, color=DANGER_COLOR)
+            ax.axhspan(warning_y, danger_y, 
+                      alpha=0.1, color=WARNING_COLOR)
+            
+            # Update the canvas
+            self.buffer_canvas.draw()
+            
+        except Exception as e:
+            self.logger.error(f"Error updating buffer chart: {e}")
+    
+    def update_db_chart(self):
+        """Update the database records chart"""
+        try:
+            # Clear the figure
+            self.db_figure.clear()
+            
+            # If we have no data, skip
+            if not self.db_history:
+                return
+            
+            # Create plot
+            ax = self.db_figure.add_subplot(111)
+            
+            # Plot the data
+            ax.plot(self.db_timestamps, self.db_history, 'o-', color=SECONDARY_COLOR)
+            
+            # Format the x-axis
+            ax.xaxis.set_major_formatter(mdates.DateFormatter('%H:%M'))
+            self.db_figure.autofmt_xdate()
+            
+            # Add labels and title
+            ax.set_ylabel('Number of Records')
+            ax.grid(True, linestyle='--', alpha=0.6)
+            
+            # Fill the area under the curve
+            ax.fill_between(self.db_timestamps, self.db_history, alpha=0.2, color=SECONDARY_COLOR)
+            
+            # Update the canvas
+            self.db_canvas.draw()
+            
+        except Exception as e:
+            self.logger.error(f"Error updating DB chart: {e}")

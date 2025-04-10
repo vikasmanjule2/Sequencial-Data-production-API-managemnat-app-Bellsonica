@@ -1,428 +1,467 @@
-"""
-Terminal Data Widget for viewing and managing terminal data
-"""
-from PyQt5.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, 
-                            QPushButton, QTableWidget, QTableWidgetItem,
-                            QHeaderView, QComboBox, QLineEdit, QFrame,
-                            QTabWidget, QSpinBox, QMessageBox)
-from PyQt5.QtCore import Qt, pyqtSignal, QTimer
-import api_core
-import threading
+import sys
+import logging
 from datetime import datetime
+from PyQt5.QtWidgets import (
+    QWidget, QVBoxLayout, QHBoxLayout, QLabel, 
+    QPushButton, QTableWidget, QTableWidgetItem,
+    QComboBox, QLineEdit, QFrame, QHeaderView,
+    QSplitter, QMessageBox, QTabWidget, QDateEdit
+)
+from PyQt5.QtCore import Qt, QTimer, pyqtSlot, QDate
+from PyQt5.QtGui import QIcon, QFont
+
+from ui.styles import PRIMARY_COLOR, SECONDARY_COLOR, DANGER_COLOR
 
 class TerminalDataWidget(QWidget):
-    """Widget for viewing and managing terminal data"""
-    
-    def __init__(self, parent=None):
-        super().__init__(parent)
+    def __init__(self, db_manager, logger=None):
+        super().__init__()
         
-        # Main layout
-        layout = QVBoxLayout(self)
+        self.db_manager = db_manager
+        self.logger = logger or logging.getLogger(__name__)
+        
+        # Initialize data
+        self.terminal_page = 1
+        self.terminal_page_size = 20
+        self.terminal_sort_column = "ID"
+        self.terminal_sort_order = "DESC"
+        self.terminal_search_text = ""
+        
+        self.rejected_page = 1
+        self.rejected_page_size = 20
+        self.rejected_sort_column = "ID"
+        self.rejected_sort_order = "DESC"
+        self.rejected_search_text = ""
+        
+        # Set up the UI
+        self.setup_ui()
+        
+        # Initial data load
+        self.load_terminal_data()
+        self.load_rejected_data()
+        
+    def setup_ui(self):
+        """Set up the terminal data UI"""
+        main_layout = QVBoxLayout(self)
         
         # Create tab widget
-        self.tab_widget = QTabWidget()
-        self.tab_widget.setDocumentMode(True)
+        tab_widget = QTabWidget()
         
-        # Create tabs
-        self.processed_tab = ProcessedDataTab()
-        self.rejected_tab = RejectedDataTab()
+        # Terminal Data Tab
+        terminal_tab = QWidget()
+        terminal_layout = QVBoxLayout(terminal_tab)
         
-        # Add tabs to widget
-        self.tab_widget.addTab(self.processed_tab, "Processed Data")
-        self.tab_widget.addTab(self.rejected_tab, "Rejected Data")
+        # Search and filter controls for terminal data
+        terminal_controls = QFrame()
+        terminal_controls.setFrameShape(QFrame.StyledPanel)
+        terminal_controls_layout = QHBoxLayout(terminal_controls)
         
-        layout.addWidget(self.tab_widget)
-
-class DataTableBase(QWidget):
-    """Base class for data table widgets"""
-    
-    def __init__(self, parent=None):
-        super().__init__(parent)
+        # Search field
+        terminal_search_label = QLabel("Search:")
+        self.terminal_search_input = QLineEdit()
+        self.terminal_search_input.setPlaceholderText("Search by PSN, VIN, Model...")
+        self.terminal_search_input.returnPressed.connect(self.on_terminal_search)
         
-        # Main layout
-        layout = QVBoxLayout(self)
+        # Sort controls
+        terminal_sort_label = QLabel("Sort by:")
+        self.terminal_sort_combo = QComboBox()
+        self.terminal_sort_combo.addItems(["ID", "PSN", "VIN_NO", "MODEL", "created_at"])
+        self.terminal_sort_combo.currentTextChanged.connect(self.on_terminal_sort_changed)
         
-        # Controls section
-        controls_layout = QHBoxLayout()
+        # Sort order
+        self.terminal_order_combo = QComboBox()
+        self.terminal_order_combo.addItems(["Descending", "Ascending"])
+        self.terminal_order_combo.currentTextChanged.connect(self.on_terminal_order_changed)
         
-        # Refresh button
-        self.refresh_button = QPushButton("Refresh Data")
-        self.refresh_button.clicked.connect(self.refresh_data)
-        controls_layout.addWidget(self.refresh_button)
+        # Search button
+        terminal_search_btn = QPushButton("Search")
+        terminal_search_btn.clicked.connect(self.on_terminal_search)
+        
+        # Reset button
+        terminal_reset_btn = QPushButton("Reset")
+        terminal_reset_btn.clicked.connect(self.on_terminal_reset)
+        
+        # Add controls to layout
+        terminal_controls_layout.addWidget(terminal_search_label)
+        terminal_controls_layout.addWidget(self.terminal_search_input, 3)
+        terminal_controls_layout.addWidget(terminal_sort_label)
+        terminal_controls_layout.addWidget(self.terminal_sort_combo, 1)
+        terminal_controls_layout.addWidget(self.terminal_order_combo, 1)
+        terminal_controls_layout.addWidget(terminal_search_btn)
+        terminal_controls_layout.addWidget(terminal_reset_btn)
+        
+        # Terminal data table
+        self.terminal_table = QTableWidget(0, 11)
+        self.terminal_table.setHorizontalHeaderLabels([
+            "ID", "Terminal ID", "PSN", "VIN", "Model", "Description", 
+            "Color", "OK/NG", "Created", "Updated", "Actions"
+        ])
+        self.terminal_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.terminal_table.horizontalHeader().setSectionResizeMode(10, QHeaderView.ResizeToContents)
+        self.terminal_table.setAlternatingRowColors(True)
+        self.terminal_table.setSortingEnabled(True)
+        
+        # Pagination controls for terminal data
+        terminal_pagination = QFrame()
+        terminal_pagination_layout = QHBoxLayout(terminal_pagination)
+        
+        self.terminal_page_label = QLabel("Page 1 of 1")
+        
+        terminal_prev_btn = QPushButton("Previous")
+        terminal_prev_btn.clicked.connect(self.on_terminal_prev_page)
+        
+        terminal_next_btn = QPushButton("Next")
+        terminal_next_btn.clicked.connect(self.on_terminal_next_page)
         
         # Page size control
-        controls_layout.addWidget(QLabel("Items per page:"))
-        self.page_size_combo = QComboBox()
-        self.page_size_combo.addItems(["25", "50", "100", "200"])
-        self.page_size_combo.setCurrentText("50")
-        self.page_size_combo.currentTextChanged.connect(self.refresh_data)
-        controls_layout.addWidget(self.page_size_combo)
+        terminal_page_size_label = QLabel("Items per page:")
+        self.terminal_page_size_combo = QComboBox()
+        self.terminal_page_size_combo.addItems(["10", "20", "50", "100"])
+        self.terminal_page_size_combo.setCurrentText(str(self.terminal_page_size))
+        self.terminal_page_size_combo.currentTextChanged.connect(self.on_terminal_page_size_changed)
         
-        # Add stretcher
-        controls_layout.addStretch()
+        terminal_pagination_layout.addWidget(self.terminal_page_label)
+        terminal_pagination_layout.addStretch()
+        terminal_pagination_layout.addWidget(terminal_page_size_label)
+        terminal_pagination_layout.addWidget(self.terminal_page_size_combo)
+        terminal_pagination_layout.addWidget(terminal_prev_btn)
+        terminal_pagination_layout.addWidget(terminal_next_btn)
         
-        # Search field (for processed data)
-        self.search_label = QLabel("Search:")
-        controls_layout.addWidget(self.search_label)
+        # Add to terminal layout
+        terminal_layout.addWidget(terminal_controls)
+        terminal_layout.addWidget(self.terminal_table)
+        terminal_layout.addWidget(terminal_pagination)
         
-        self.search_field = QLineEdit()
-        self.search_field.setPlaceholderText("Enter PSN, VIN or Model")
-        self.search_field.returnPressed.connect(self.refresh_data)
-        controls_layout.addWidget(self.search_field)
+        # Rejected Data Tab
+        rejected_tab = QWidget()
+        rejected_layout = QVBoxLayout(rejected_tab)
         
-        layout.addLayout(controls_layout)
+        # Search and filter controls for rejected data
+        rejected_controls = QFrame()
+        rejected_controls.setFrameShape(QFrame.StyledPanel)
+        rejected_controls_layout = QHBoxLayout(rejected_controls)
         
-        # Table for displaying data
-        self.data_table = QTableWidget()
-        self.data_table.setAlternatingRowColors(True)
-        self.data_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
-        self.data_table.horizontalHeader().setStretchLastSection(True)
-        self.data_table.verticalHeader().setVisible(False)
-        layout.addWidget(self.data_table)
+        # Search field
+        rejected_search_label = QLabel("Search:")
+        self.rejected_search_input = QLineEdit()
+        self.rejected_search_input.setPlaceholderText("Search by PSN, VIN, Error...")
+        self.rejected_search_input.returnPressed.connect(self.on_rejected_search)
         
-        # Pagination controls
-        pagination_layout = QHBoxLayout()
+        # Sort controls
+        rejected_sort_label = QLabel("Sort by:")
+        self.rejected_sort_combo = QComboBox()
+        self.rejected_sort_combo.addItems(["ID", "PSN", "VIN_NO", "error_reason", "created_at"])
+        self.rejected_sort_combo.currentTextChanged.connect(self.on_rejected_sort_changed)
         
-        # Page info
-        self.page_info = QLabel("Page 1 of 1")
-        pagination_layout.addWidget(self.page_info)
+        # Sort order
+        self.rejected_order_combo = QComboBox()
+        self.rejected_order_combo.addItems(["Descending", "Ascending"])
+        self.rejected_order_combo.currentTextChanged.connect(self.on_rejected_order_changed)
         
-        # Add stretcher
-        pagination_layout.addStretch()
+        # Search button
+        rejected_search_btn = QPushButton("Search")
+        rejected_search_btn.clicked.connect(self.on_rejected_search)
         
-        # Page navigation
-        self.first_page_button = QPushButton("« First")
-        self.first_page_button.setFixedWidth(80)
-        self.first_page_button.clicked.connect(lambda: self.go_to_page(1))
+        # Reset button
+        rejected_reset_btn = QPushButton("Reset")
+        rejected_reset_btn.clicked.connect(self.on_rejected_reset)
         
-        self.prev_page_button = QPushButton("‹ Prev")
-        self.prev_page_button.setFixedWidth(80)
-        self.prev_page_button.clicked.connect(self.go_to_prev_page)
+        # Add controls to layout
+        rejected_controls_layout.addWidget(rejected_search_label)
+        rejected_controls_layout.addWidget(self.rejected_search_input, 3)
+        rejected_controls_layout.addWidget(rejected_sort_label)
+        rejected_controls_layout.addWidget(self.rejected_sort_combo, 1)
+        rejected_controls_layout.addWidget(self.rejected_order_combo, 1)
+        rejected_controls_layout.addWidget(rejected_search_btn)
+        rejected_controls_layout.addWidget(rejected_reset_btn)
         
-        self.page_indicator = QLabel("Page")
+        # Rejected data table
+        self.rejected_table = QTableWidget(0, 10)
+        self.rejected_table.setHorizontalHeaderLabels([
+            "ID", "Terminal ID", "PSN", "VIN", "Model", "Description", 
+            "Color", "OK/NG", "Error Reason", "Created"
+        ])
+        self.rejected_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.rejected_table.setAlternatingRowColors(True)
+        self.rejected_table.setSortingEnabled(True)
         
-        self.page_spin = QSpinBox()
-        self.page_spin.setMinimum(1)
-        self.page_spin.setMaximum(1)
-        self.page_spin.setValue(1)
-        self.page_spin.valueChanged.connect(lambda: self.go_to_page(self.page_spin.value()))
+        # Pagination controls for rejected data
+        rejected_pagination = QFrame()
+        rejected_pagination_layout = QHBoxLayout(rejected_pagination)
         
-        self.total_pages_label = QLabel("of 1")
+        self.rejected_page_label = QLabel("Page 1 of 1")
         
-        self.next_page_button = QPushButton("Next ›")
-        self.next_page_button.setFixedWidth(80)
-        self.next_page_button.clicked.connect(self.go_to_next_page)
+        rejected_prev_btn = QPushButton("Previous")
+        rejected_prev_btn.clicked.connect(self.on_rejected_prev_page)
         
-        self.last_page_button = QPushButton("Last »")
-        self.last_page_button.setFixedWidth(80)
-        self.last_page_button.clicked.connect(self.go_to_last_page)
+        rejected_next_btn = QPushButton("Next")
+        rejected_next_btn.clicked.connect(self.on_rejected_next_page)
         
-        # Add pagination controls to layout
-        pagination_layout.addWidget(self.first_page_button)
-        pagination_layout.addWidget(self.prev_page_button)
-        pagination_layout.addWidget(self.page_indicator)
-        pagination_layout.addWidget(self.page_spin)
-        pagination_layout.addWidget(self.total_pages_label)
-        pagination_layout.addWidget(self.next_page_button)
-        pagination_layout.addWidget(self.last_page_button)
+        # Page size control
+        rejected_page_size_label = QLabel("Items per page:")
+        self.rejected_page_size_combo = QComboBox()
+        self.rejected_page_size_combo.addItems(["10", "20", "50", "100"])
+        self.rejected_page_size_combo.setCurrentText(str(self.rejected_page_size))
+        self.rejected_page_size_combo.currentTextChanged.connect(self.on_rejected_page_size_changed)
         
-        layout.addLayout(pagination_layout)
+        rejected_pagination_layout.addWidget(self.rejected_page_label)
+        rejected_pagination_layout.addStretch()
+        rejected_pagination_layout.addWidget(rejected_page_size_label)
+        rejected_pagination_layout.addWidget(self.rejected_page_size_combo)
+        rejected_pagination_layout.addWidget(rejected_prev_btn)
+        rejected_pagination_layout.addWidget(rejected_next_btn)
         
-        # Status bar
-        self.status_bar = QLabel("Ready")
-        self.status_bar.setFrameStyle(QFrame.Panel | QFrame.Sunken)
-        self.status_bar.setLineWidth(1)
-        layout.addWidget(self.status_bar)
+        # Add to rejected layout
+        rejected_layout.addWidget(rejected_controls)
+        rejected_layout.addWidget(self.rejected_table)
+        rejected_layout.addWidget(rejected_pagination)
         
-        # Data and pagination state
-        self.current_page = 1
-        self.total_pages = 1
-        self.page_size = 50
-        self.total_items = 0
-        self.is_loading = False
+        # Add tabs to tab widget
+        tab_widget.addTab(terminal_tab, "Terminal Data")
+        tab_widget.addTab(rejected_tab, "Rejected Data")
         
-        # Initialize table
-        self.refresh_data()
+        # Add tab widget to main layout
+        main_layout.addWidget(tab_widget)
         
-    def setup_table(self, columns):
-        """Set up table columns
-        
-        Args:
-            columns (list): List of column names
-        """
-        self.data_table.setColumnCount(len(columns))
-        self.data_table.setHorizontalHeaderLabels(columns)
-        
-    def refresh_data(self):
-        """Refresh data in the table"""
-        # Implement in subclasses
-        pass
-        
-    def update_pagination_controls(self):
-        """Update pagination controls based on current state"""
-        # Update page info
-        self.page_info.setText(f"Page {self.current_page} of {self.total_pages} ({self.total_items} items)")
-        
-        # Update page spinner
-        self.page_spin.blockSignals(True)
-        self.page_spin.setMaximum(max(1, self.total_pages))
-        self.page_spin.setValue(self.current_page)
-        self.page_spin.blockSignals(False)
-        
-        # Update total pages label
-        self.total_pages_label.setText(f"of {self.total_pages}")
-        
-        # Enable/disable navigation buttons
-        self.first_page_button.setEnabled(self.current_page > 1)
-        self.prev_page_button.setEnabled(self.current_page > 1)
-        self.next_page_button.setEnabled(self.current_page < self.total_pages)
-        self.last_page_button.setEnabled(self.current_page < self.total_pages)
-        
-    def go_to_page(self, page):
-        """Go to the specified page
-        
-        Args:
-            page (int): Page number to go to
-        """
-        if page < 1 or page > self.total_pages or page == self.current_page:
-            return
-            
-        self.current_page = page
-        self.refresh_data()
-        
-    def go_to_prev_page(self):
-        """Go to the previous page"""
-        if self.current_page > 1:
-            self.go_to_page(self.current_page - 1)
-            
-    def go_to_next_page(self):
-        """Go to the next page"""
-        if self.current_page < self.total_pages:
-            self.go_to_page(self.current_page + 1)
-            
-    def go_to_last_page(self):
-        """Go to the last page"""
-        self.go_to_page(self.total_pages)
-        
-    def set_loading_state(self, is_loading):
-        """Set the loading state and update UI accordingly
-        
-        Args:
-            is_loading (bool): Whether data is currently loading
-        """
-        self.is_loading = is_loading
-        
-        # Update UI components
-        self.refresh_button.setEnabled(not is_loading)
-        self.page_size_combo.setEnabled(not is_loading)
-        self.search_field.setEnabled(not is_loading)
-        self.first_page_button.setEnabled(not is_loading and self.current_page > 1)
-        self.prev_page_button.setEnabled(not is_loading and self.current_page > 1)
-        self.page_spin.setEnabled(not is_loading)
-        self.next_page_button.setEnabled(not is_loading and self.current_page < self.total_pages)
-        self.last_page_button.setEnabled(not is_loading and self.current_page < self.total_pages)
-        
-        # Update status bar
-        if is_loading:
-            self.status_bar.setText("Loading data...")
-        else:
-            self.status_bar.setText(f"Showing {self.data_table.rowCount()} items")
-
-class ProcessedDataTab(DataTableBase):
-    """Tab for viewing processed terminal data"""
+        # Add refresh button
+        refresh_button = QPushButton("Refresh Data")
+        refresh_button.clicked.connect(self.refresh_data)
+        main_layout.addWidget(refresh_button)
     
-    def __init__(self, parent=None):
-        # Set up columns before calling parent init
-        self.columns = [
-            "ID", "Term ID", "PSN", "VIN", "Model", "Model Description", "Color", 
-            "OK/NG", "Created", "Updated"
-        ]
-        
-        super().__init__(parent)
-        
-        # Set up table
-        self.setup_table(self.columns)
-        
+    @pyqtSlot()
     def refresh_data(self):
-        """Refresh processed data in the table"""
-        # Update page size from combo
-        self.page_size = int(self.page_size_combo.currentText())
-        
-        # Set loading state
-        self.set_loading_state(True)
-        
-        # Get search term
-        search_term = self.search_field.text().strip()
-        
-        # Calculate offset
-        offset = (self.current_page - 1) * self.page_size
-        
-        # Fetch data in a separate thread to avoid freezing UI
-        def fetch_data():
-            try:
-                # Get data from API
-                result = api_core.get_db_terminal_data(
-                    limit=self.page_size,
-                    offset=offset,
-                    search_term=search_term if search_term else None
-                )
-                
-                # Update UI on the main thread
-                from PyQt5.QtCore import QMetaObject, Qt
-                QMetaObject.invokeMethod(self, "update_table_data", 
-                                        Qt.QueuedConnection,
-                                        Q_ARG(dict, result))
-            except Exception as e:
-                api_core.log_message(f"Error fetching terminal data: {e}", "ERROR")
-                # Update UI on the main thread
-                from PyQt5.QtCore import QMetaObject, Qt
-                QMetaObject.invokeMethod(self, "show_error", 
-                                        Qt.QueuedConnection,
-                                        Q_ARG(str, str(e)))
-                
-        threading.Thread(target=fetch_data, daemon=True).start()
-        
-    def update_table_data(self, result):
-        """Update the table with fetched data
-        
-        Args:
-            result (dict): Data result from API
-        """
-        # Update pagination info
-        self.total_items = result.get("total", 0)
-        self.total_pages = result.get("total_pages", 1)
-        self.current_page = result.get("page", 1)
-        
-        # Clear table
-        self.data_table.setRowCount(0)
-        
-        # Add data to table
-        data = result.get("data", [])
-        self.data_table.setRowCount(len(data))
-        
-        for row_idx, item in enumerate(data):
-            # Add data to each column
-            self.data_table.setItem(row_idx, 0, QTableWidgetItem(item.get("PSN", "")))
-            self.data_table.setItem(row_idx, 1, QTableWidgetItem(item.get("TERM_ID", "")))
-            self.data_table.setItem(row_idx, 2, QTableWidgetItem(item.get("PSN", "")))
-            self.data_table.setItem(row_idx, 3, QTableWidgetItem(item.get("VIN_NO", "")))
-            self.data_table.setItem(row_idx, 4, QTableWidgetItem(item.get("MODEL", "")))
-            self.data_table.setItem(row_idx, 5, QTableWidgetItem(item.get("MODEL_DESC", "")))
-            self.data_table.setItem(row_idx, 6, QTableWidgetItem(item.get("COLOR_CODE", "")))
-            self.data_table.setItem(row_idx, 7, QTableWidgetItem(item.get("OK_NG", "")))
-            self.data_table.setItem(row_idx, 8, QTableWidgetItem(item.get("created_at", "")))
-            self.data_table.setItem(row_idx, 9, QTableWidgetItem(item.get("updated_at", "")))
-            
-        # Update pagination controls
-        self.update_pagination_controls()
-        
-        # Clear loading state
-        self.set_loading_state(False)
-        
-    def show_error(self, message):
-        """Show error message and reset loading state
-        
-        Args:
-            message (str): Error message to display
-        """
-        self.set_loading_state(False)
-        self.status_bar.setText(f"Error: {message}")
-        QMessageBox.critical(self, "Data Loading Error", 
-                            f"Failed to load terminal data: {message}")
-
-class RejectedDataTab(DataTableBase):
-    """Tab for viewing rejected terminal data"""
+        """Refresh all data in the terminal data widget"""
+        self.load_terminal_data()
+        self.load_rejected_data()
     
-    def __init__(self, parent=None):
-        # Set up columns before calling parent init
-        self.columns = [
-            "ID", "PSN", "VIN", "Model", "Error Reason", "Timestamp"
-        ]
-        
-        super().__init__(parent)
-        
-        # Set up table
-        self.setup_table(self.columns)
-        
-        # Hide search field (not needed for rejected data)
-        self.search_label.setVisible(False)
-        self.search_field.setVisible(False)
-        
-    def refresh_data(self):
-        """Refresh rejected data in the table"""
-        # Update page size from combo
-        self.page_size = int(self.page_size_combo.currentText())
-        
-        # Set loading state
-        self.set_loading_state(True)
-        
-        # Calculate offset
-        offset = (self.current_page - 1) * self.page_size
-        
-        # Fetch data in a separate thread to avoid freezing UI
-        def fetch_data():
-            try:
-                # Get data from API
-                result = api_core.get_db_rejected_data(
-                    limit=self.page_size,
-                    offset=offset
-                )
-                
-                # Update UI on the main thread
-                from PyQt5.QtCore import QMetaObject, Qt
-                QMetaObject.invokeMethod(self, "update_table_data", 
-                                        Qt.QueuedConnection,
-                                        Q_ARG(dict, result))
-            except Exception as e:
-                api_core.log_message(f"Error fetching rejected data: {e}", "ERROR")
-                # Update UI on the main thread
-                from PyQt5.QtCore import QMetaObject, Qt
-                QMetaObject.invokeMethod(self, "show_error", 
-                                        Qt.QueuedConnection,
-                                        Q_ARG(str, str(e)))
-                
-        threading.Thread(target=fetch_data, daemon=True).start()
-        
-    def update_table_data(self, result):
-        """Update the table with fetched data
-        
-        Args:
-            result (dict): Data result from API
-        """
-        # Update pagination info
-        self.total_items = result.get("total", 0)
-        self.total_pages = result.get("total_pages", 1)
-        self.current_page = result.get("page", 1)
-        
-        # Clear table
-        self.data_table.setRowCount(0)
-        
-        # Add data to table
-        data = result.get("data", [])
-        self.data_table.setRowCount(len(data))
-        
-        for row_idx, item in enumerate(data):
-            # Add data to each column
-            self.data_table.setItem(row_idx, 0, QTableWidgetItem(item.get("ID", "")))
-            self.data_table.setItem(row_idx, 1, QTableWidgetItem(item.get("PSN", "")))
-            self.data_table.setItem(row_idx, 2, QTableWidgetItem(item.get("VIN_NO", "")))
-            self.data_table.setItem(row_idx, 3, QTableWidgetItem(item.get("MODEL", "")))
-            self.data_table.setItem(row_idx, 4, QTableWidgetItem(item.get("error_reason", "")))
-            self.data_table.setItem(row_idx, 5, QTableWidgetItem(item.get("created_at", "")))
+    def load_terminal_data(self):
+        """Load terminal data from database"""
+        try:
+            # Calculate offset
+            offset = (self.terminal_page - 1) * self.terminal_page_size
             
-        # Update pagination controls
-        self.update_pagination_controls()
+            # Get data from database
+            result = self.db_manager.get_terminal_data(
+                limit=self.terminal_page_size,
+                offset=offset,
+                search_term=self.terminal_search_text,
+                sort_by=self.terminal_sort_column,
+                sort_order=self.terminal_sort_order
+            )
+            
+            # Update page label
+            self.terminal_page_label.setText(f"Page {result['page']} of {result['total_pages']} (Total: {result['total_count']} records)")
+            
+            # Update table
+            self.update_terminal_table(result['data'])
+            
+        except Exception as e:
+            self.logger.error(f"Error loading terminal data: {e}")
+            QMessageBox.critical(self, "Error", f"Failed to load terminal data: {str(e)}")
+    
+    def load_rejected_data(self):
+        """Load rejected data from database"""
+        try:
+            # Calculate offset
+            offset = (self.rejected_page - 1) * self.rejected_page_size
+            
+            # Get data from database
+            result = self.db_manager.get_rejected_data(
+                limit=self.rejected_page_size,
+                offset=offset,
+                search_term=self.rejected_search_text,
+                sort_by=self.rejected_sort_column,
+                sort_order=self.rejected_sort_order
+            )
+            
+            # Update page label
+            self.rejected_page_label.setText(f"Page {result['page']} of {result['total_pages']} (Total: {result['total_count']} records)")
+            
+            # Update table
+            self.update_rejected_table(result['data'])
+            
+        except Exception as e:
+            self.logger.error(f"Error loading rejected data: {e}")
+            QMessageBox.critical(self, "Error", f"Failed to load rejected data: {str(e)}")
+    
+    def update_terminal_table(self, data):
+        """Update the terminal data table with new data"""
+        # Clear table
+        self.terminal_table.setRowCount(0)
         
-        # Clear loading state
-        self.set_loading_state(False)
+        # Add rows
+        for i, entry in enumerate(data):
+            self.terminal_table.insertRow(i)
+            
+            # Set data
+            self.terminal_table.setItem(i, 0, QTableWidgetItem(str(entry['ID'])))
+            self.terminal_table.setItem(i, 1, QTableWidgetItem(entry['TERM_ID'] or ''))
+            self.terminal_table.setItem(i, 2, QTableWidgetItem(entry['PSN'] or ''))
+            self.terminal_table.setItem(i, 3, QTableWidgetItem(entry['VIN_NO'] or ''))
+            self.terminal_table.setItem(i, 4, QTableWidgetItem(entry['MODEL'] or ''))
+            self.terminal_table.setItem(i, 5, QTableWidgetItem(entry['MODEL_DESC'] or ''))
+            self.terminal_table.setItem(i, 6, QTableWidgetItem(entry['COLOR_CODE'] or ''))
+            self.terminal_table.setItem(i, 7, QTableWidgetItem(entry['OK_NG'] or ''))
+            
+            # Format dates
+            created_at = entry['created_at']
+            created_str = created_at.strftime('%Y-%m-%d %H:%M:%S') if hasattr(created_at, 'strftime') else str(created_at)
+            self.terminal_table.setItem(i, 8, QTableWidgetItem(created_str))
+            
+            updated_at = entry['updated_at']
+            updated_str = updated_at.strftime('%Y-%m-%d %H:%M:%S') if hasattr(updated_at, 'strftime') else str(updated_at)
+            self.terminal_table.setItem(i, 9, QTableWidgetItem(updated_str))
+            
+            # Add view details button
+            details_btn = QPushButton("Details")
+            details_btn.setProperty("row", i)
+            details_btn.setProperty("id", entry['ID'])
+            details_btn.clicked.connect(self.show_terminal_details)
+            
+            self.terminal_table.setCellWidget(i, 10, details_btn)
+    
+    def update_rejected_table(self, data):
+        """Update the rejected data table with new data"""
+        # Clear table
+        self.rejected_table.setRowCount(0)
         
-    def show_error(self, message):
-        """Show error message and reset loading state
+        # Add rows
+        for i, entry in enumerate(data):
+            self.rejected_table.insertRow(i)
+            
+            # Set data
+            self.rejected_table.setItem(i, 0, QTableWidgetItem(str(entry['ID'])))
+            self.rejected_table.setItem(i, 1, QTableWidgetItem(entry['TERM_ID'] or ''))
+            self.rejected_table.setItem(i, 2, QTableWidgetItem(entry['PSN'] or ''))
+            self.rejected_table.setItem(i, 3, QTableWidgetItem(entry['VIN_NO'] or ''))
+            self.rejected_table.setItem(i, 4, QTableWidgetItem(entry['MODEL'] or ''))
+            self.rejected_table.setItem(i, 5, QTableWidgetItem(entry['MODEL_DESC'] or ''))
+            self.rejected_table.setItem(i, 6, QTableWidgetItem(entry['COLOR_CODE'] or ''))
+            self.rejected_table.setItem(i, 7, QTableWidgetItem(entry['OK_NG'] or ''))
+            self.rejected_table.setItem(i, 8, QTableWidgetItem(entry['error_reason'] or ''))
+            
+            # Format date
+            created_at = entry['created_at']
+            created_str = created_at.strftime('%Y-%m-%d %H:%M:%S') if hasattr(created_at, 'strftime') else str(created_at)
+            self.rejected_table.setItem(i, 9, QTableWidgetItem(created_str))
+    
+    def show_terminal_details(self):
+        """Show detailed view of a terminal data entry"""
+        sender = self.sender()
+        row = sender.property("row")
+        entry_id = sender.property("id")
         
-        Args:
-            message (str): Error message to display
-        """
-        self.set_loading_state(False)
-        self.status_bar.setText(f"Error: {message}")
-        QMessageBox.critical(self, "Data Loading Error", 
-                            f"Failed to load rejected data: {message}")
+        # Get data from the row
+        details = {}
+        for col in range(self.terminal_table.columnCount() - 1):  # Exclude actions column
+            header = self.terminal_table.horizontalHeaderItem(col).text()
+            item = self.terminal_table.item(row, col)
+            if item:
+                details[header] = item.text()
+            else:
+                details[header] = ""
+        
+        # Create message box with details
+        detail_text = "<table style='width:100%'>"
+        for key, value in details.items():
+            detail_text += f"<tr><td><b>{key}:</b></td><td>{value}</td></tr>"
+        detail_text += "</table>"
+        
+        msg_box = QMessageBox(self)
+        msg_box.setWindowTitle(f"Terminal Data Details - ID: {entry_id}")
+        msg_box.setText(detail_text)
+        msg_box.setStandardButtons(QMessageBox.Ok)
+        msg_box.exec_()
+    
+    # Event handlers for terminal data
+    def on_terminal_search(self):
+        """Handle terminal data search"""
+        self.terminal_search_text = self.terminal_search_input.text()
+        self.terminal_page = 1  # Reset to first page
+        self.load_terminal_data()
+    
+    def on_terminal_reset(self):
+        """Reset terminal data filters"""
+        self.terminal_search_input.clear()
+        self.terminal_search_text = ""
+        self.terminal_page = 1
+        self.terminal_sort_column = "ID"
+        self.terminal_sort_order = "DESC"
+        self.terminal_sort_combo.setCurrentText("ID")
+        self.terminal_order_combo.setCurrentText("Descending")
+        self.load_terminal_data()
+    
+    def on_terminal_sort_changed(self, text):
+        """Handle terminal data sort column change"""
+        self.terminal_sort_column = text
+        self.load_terminal_data()
+    
+    def on_terminal_order_changed(self, text):
+        """Handle terminal data sort order change"""
+        self.terminal_sort_order = "ASC" if text == "Ascending" else "DESC"
+        self.load_terminal_data()
+    
+    def on_terminal_page_size_changed(self, text):
+        """Handle terminal data page size change"""
+        self.terminal_page_size = int(text)
+        self.terminal_page = 1  # Reset to first page
+        self.load_terminal_data()
+    
+    def on_terminal_prev_page(self):
+        """Go to previous page of terminal data"""
+        if self.terminal_page > 1:
+            self.terminal_page -= 1
+            self.load_terminal_data()
+    
+    def on_terminal_next_page(self):
+        """Go to next page of terminal data"""
+        total_pages = int(self.terminal_page_label.text().split(" of ")[1].split(" ")[0])
+        if self.terminal_page < total_pages:
+            self.terminal_page += 1
+            self.load_terminal_data()
+    
+    # Event handlers for rejected data
+    def on_rejected_search(self):
+        """Handle rejected data search"""
+        self.rejected_search_text = self.rejected_search_input.text()
+        self.rejected_page = 1  # Reset to first page
+        self.load_rejected_data()
+    
+    def on_rejected_reset(self):
+        """Reset rejected data filters"""
+        self.rejected_search_input.clear()
+        self.rejected_search_text = ""
+        self.rejected_page = 1
+        self.rejected_sort_column = "ID"
+        self.rejected_sort_order = "DESC"
+        self.rejected_sort_combo.setCurrentText("ID")
+        self.rejected_order_combo.setCurrentText("Descending")
+        self.load_rejected_data()
+    
+    def on_rejected_sort_changed(self, text):
+        """Handle rejected data sort column change"""
+        self.rejected_sort_column = text
+        self.load_rejected_data()
+    
+    def on_rejected_order_changed(self, text):
+        """Handle rejected data sort order change"""
+        self.rejected_sort_order = "ASC" if text == "Ascending" else "DESC"
+        self.load_rejected_data()
+    
+    def on_rejected_page_size_changed(self, text):
+        """Handle rejected data page size change"""
+        self.rejected_page_size = int(text)
+        self.rejected_page = 1  # Reset to first page
+        self.load_rejected_data()
+    
+    def on_rejected_prev_page(self):
+        """Go to previous page of rejected data"""
+        if self.rejected_page > 1:
+            self.rejected_page -= 1
+            self.load_rejected_data()
+    
+    def on_rejected_next_page(self):
+        """Go to next page of rejected data"""
+        total_pages = int(self.rejected_page_label.text().split(" of ")[1].split(" ")[0])
+        if self.rejected_page < total_pages:
+            self.rejected_page += 1
+            self.load_rejected_data()

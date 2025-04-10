@@ -1,836 +1,572 @@
-"""
-Buffer Management Widget for viewing and managing buffered data files
-"""
-from PyQt5.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, 
-                            QPushButton, QTableWidget, QTableWidgetItem,
-                            QHeaderView, QFrame, QMessageBox, QSplitter,
-                            QTextEdit, QFileDialog, QMenu, QApplication)
-from PyQt5.QtCore import Qt, pyqtSignal, QSize, QTimer
-from PyQt5.QtGui import QCursor
-import api_core
-import threading
-import json
-import pickle
-import os
-from pathlib import Path
+import sys
+import logging
 from datetime import datetime
+from PyQt5.QtWidgets import (
+    QWidget, QVBoxLayout, QHBoxLayout, QLabel, 
+    QPushButton, QTableWidget, QTableWidgetItem,
+    QComboBox, QLineEdit, QFrame, QHeaderView,
+    QMessageBox, QProgressBar, QGroupBox, QCheckBox,
+    QSpinBox, QSplitter
+)
+from PyQt5.QtCore import Qt, QTimer, pyqtSlot, QThread, pyqtSignal
+from PyQt5.QtGui import QIcon, QFont, QColor
+
+from ui.styles import PRIMARY_COLOR, SECONDARY_COLOR, SUCCESS_COLOR, WARNING_COLOR, DANGER_COLOR
+
+
+class BufferProcessorThread(QThread):
+    """Thread for processing buffer files in the background"""
+    progress = pyqtSignal(int, int)  # current, total
+    file_processed = pyqtSignal(str, bool, str)  # file_path, success, message
+    processing_complete = pyqtSignal()
+    
+    def __init__(self, api_manager, file_paths):
+        super().__init__()
+        self.api_manager = api_manager
+        self.file_paths = file_paths
+        self.running = True
+        
+    def run(self):
+        """Process files in the background"""
+        total_files = len(self.file_paths)
+        
+        for i, file_path in enumerate(self.file_paths):
+            if not self.running:
+                break
+                
+            # Process the file
+            success, message = self.api_manager.process_buffer_file(file_path)
+            
+            # Emit signals
+            self.progress.emit(i + 1, total_files)
+            self.file_processed.emit(file_path, success, message)
+            
+            # Small delay to prevent overloading
+            self.msleep(100)
+        
+        self.processing_complete.emit()
+        
+    def stop(self):
+        """Stop the processing thread"""
+        self.running = False
+
 
 class BufferManagementWidget(QWidget):
-    """Widget for managing buffered data files"""
-    
-    refresh_requested = pyqtSignal()
-    
-    def __init__(self, parent=None):
-        super().__init__(parent)
+    def __init__(self, api_manager, logger=None):
+        super().__init__()
         
-        # Main layout
-        layout = QVBoxLayout(self)
+        self.api_manager = api_manager
+        self.logger = logger or logging.getLogger(__name__)
         
-        # Title
-        title = QLabel("Buffer Data Management")
-        title.setProperty("sectionHeader", "true")
-        layout.addWidget(title)
+        # Initialize variables
+        self.buffer_files = []
+        self.processor_thread = None
         
-        # Buffer status panel
-        status_frame = QFrame()
-        status_frame.setObjectName("dashboardCard")
-        status_layout = QVBoxLayout(status_frame)
-        
-        # Status header
-        status_header = QLabel("Buffer Status")
-        status_header.setObjectName("cardTitle")
-        status_layout.addWidget(status_header)
-        
-        # Status info
-        status_info_layout = QHBoxLayout()
-        
-        # Primary buffer info
-        self.primary_buffer_label = QLabel("Primary Buffer: 0 files")
-        self.primary_buffer_label.setObjectName("statusLabel")
-        self.primary_buffer_label.setProperty("statusLabel", "good")
-        status_info_layout.addWidget(self.primary_buffer_label)
-        
-        # Backup buffer info
-        self.backup_buffer_label = QLabel("Backup Buffer: 0 files")
-        self.backup_buffer_label.setObjectName("statusLabel")
-        self.backup_buffer_label.setProperty("statusLabel", "good")
-        status_info_layout.addWidget(self.backup_buffer_label)
-        
-        # API status
-        self.api_status_label = QLabel("API Status: Active")
-        self.api_status_label.setObjectName("statusLabel")
-        self.api_status_label.setProperty("statusLabel", "good")
-        status_info_layout.addWidget(self.api_status_label)
-        
-        status_layout.addLayout(status_info_layout)
-        
-        # Action buttons
-        button_layout = QHBoxLayout()
-        
-        self.refresh_button = QPushButton("Refresh")
-        self.refresh_button.clicked.connect(self.refresh_buffer_data)
-        button_layout.addWidget(self.refresh_button)
-        
-        self.process_all_button = QPushButton("Process All Files")
-        self.process_all_button.setProperty("success", "true")
-        self.process_all_button.clicked.connect(self.process_all_files)
-        button_layout.addWidget(self.process_all_button)
-        
-        self.clear_all_button = QPushButton("Clear All Files")
-        self.clear_all_button.setProperty("danger", "true")
-        self.clear_all_button.clicked.connect(self.clear_all_files)
-        button_layout.addWidget(self.clear_all_button)
-        
-        button_layout.addStretch()
-        
-        self.export_button = QPushButton("Export Files")
-        self.export_button.clicked.connect(self.export_files)
-        button_layout.addWidget(self.export_button)
-        
-        status_layout.addLayout(button_layout)
-        
-        layout.addWidget(status_frame)
-        
-        # Splitter for table and preview
-        splitter = QSplitter(Qt.Vertical)
-        splitter.setChildrenCollapsible(False)
-        
-        # Buffer files table
-        table_frame = QFrame()
-        table_layout = QVBoxLayout(table_frame)
-        table_layout.setContentsMargins(0, 0, 0, 0)
-        
-        self.files_table = QTableWidget()
-        self.files_table.setAlternatingRowColors(True)
-        self.files_table.setSelectionBehavior(QTableWidget.SelectRows)
-        self.files_table.setSelectionMode(QTableWidget.SingleSelection)
-        self.files_table.setContextMenuPolicy(Qt.CustomContextMenu)
-        self.files_table.customContextMenuRequested.connect(self.show_context_menu)
-        self.files_table.setColumnCount(6)
-        self.files_table.setHorizontalHeaderLabels(["File Name", "PSN", "Size", "Created", "Buffer Type", "Retries"])
-        self.files_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
-        self.files_table.horizontalHeader().setStretchLastSection(True)
-        self.files_table.verticalHeader().setVisible(False)
-        self.files_table.itemSelectionChanged.connect(self.update_file_preview)
-        
-        table_layout.addWidget(self.files_table)
-        
-        # Add table to splitter
-        splitter.addWidget(table_frame)
-        
-        # File preview
-        preview_frame = QFrame()
-        preview_layout = QVBoxLayout(preview_frame)
-        
-        preview_header = QLabel("File Content Preview")
-        preview_header.setObjectName("cardTitle")
-        preview_layout.addWidget(preview_header)
-        
-        self.preview_text = QTextEdit()
-        self.preview_text.setReadOnly(True)
-        self.preview_text.setLineWrapMode(QTextEdit.WidgetWidth)
-        self.preview_text.setMinimumHeight(150)
-        preview_layout.addWidget(self.preview_text)
-        
-        # Actions for selected file
-        preview_buttons = QHBoxLayout()
-        
-        self.process_selected_button = QPushButton("Process Selected File")
-        self.process_selected_button.setProperty("success", "true")
-        self.process_selected_button.setEnabled(False)
-        self.process_selected_button.clicked.connect(self.process_selected_file)
-        preview_buttons.addWidget(self.process_selected_button)
-        
-        self.delete_selected_button = QPushButton("Delete Selected File")
-        self.delete_selected_button.setProperty("danger", "true")
-        self.delete_selected_button.setEnabled(False)
-        self.delete_selected_button.clicked.connect(self.delete_selected_file)
-        preview_buttons.addWidget(self.delete_selected_button)
-        
-        preview_buttons.addStretch()
-        
-        preview_layout.addLayout(preview_buttons)
-        
-        # Add preview to splitter
-        splitter.addWidget(preview_frame)
-        
-        # Set initial splitter sizes
-        splitter.setSizes([400, 200])
-        
-        layout.addWidget(splitter, 1)  # 1 = stretch factor
-        
-        # Status bar
-        self.status_bar = QLabel("Ready")
-        self.status_bar.setFrameStyle(QFrame.Panel | QFrame.Sunken)
-        layout.addWidget(self.status_bar)
+        # Set up the UI
+        self.setup_ui()
         
         # Initial data load
-        self.refresh_buffer_data()
+        self.refresh_data()
         
-    def refresh_buffer_data(self):
-        """Refresh the buffer files data"""
-        self.status_bar.setText("Loading buffer data...")
-        QApplication.setOverrideCursor(Qt.WaitCursor)
+        # Start timer for periodic updates
+        self.update_timer = QTimer(self)
+        self.update_timer.timeout.connect(self.refresh_data)
+        self.update_timer.start(10000)  # Update every 10 seconds
         
-        # Run in background thread
-        def load_data():
-            try:
-                # Get buffer statistics
-                buffer_stats = api_core.get_buffer_stats()
-                
-                # Update UI on main thread
-                from PyQt5.QtCore import QMetaObject, Qt, Q_ARG
-                QMetaObject.invokeMethod(self, "update_buffer_stats", 
-                                      Qt.QueuedConnection,
-                                      Q_ARG(dict, buffer_stats))
-                                      
-                # Get file data
-                file_data = []
-                
-                # Primary buffer files
-                if Path(api_core.BUFFER_DIR).exists():
-                    for file_path in Path(api_core.BUFFER_DIR).glob(f"{api_core.BUFFER_FILE_PREFIX}*"):
-                        try:
-                            file_info = {
-                                "path": str(file_path),
-                                "filename": file_path.name,
-                                "size": file_path.stat().st_size,
-                                "created": datetime.fromtimestamp(file_path.stat().st_ctime),
-                                "buffer_type": "primary",
-                                "retry_count": 0,
-                                "psn": "Unknown"
-                            }
-                            
-                            # Try to extract PSN and retry count
-                            try:
-                                if file_path.suffix.lower() == '.json':
-                                    with open(file_path, 'r') as f:
-                                        content = json.load(f)
-                                        metadata = content.get('metadata', {})
-                                        file_info["retry_count"] = metadata.get("retry_count", 0)
-                                        file_info["psn"] = metadata.get("psn", "Unknown")
-                                elif file_path.suffix.lower() == '.pkl':
-                                    with open(file_path, 'rb') as f:
-                                        content = pickle.load(f)
-                                        metadata = content.get('metadata', {})
-                                        file_info["retry_count"] = metadata.get("retry_count", 0)
-                                        file_info["psn"] = metadata.get("psn", "Unknown")
-                            except:
-                                # If we can't read the file, just use defaults
-                                pass
-                                
-                            file_data.append(file_info)
-                        except Exception as e:
-                            api_core.log_message(f"Error reading buffer file {file_path}: {e}", "ERROR")
-                
-                # Backup buffer files
-                if Path(api_core.BACKUP_BUFFER_DIR).exists():
-                    for file_path in Path(api_core.BACKUP_BUFFER_DIR).glob(f"{api_core.BUFFER_FILE_PREFIX}*"):
-                        try:
-                            file_info = {
-                                "path": str(file_path),
-                                "filename": file_path.name,
-                                "size": file_path.stat().st_size,
-                                "created": datetime.fromtimestamp(file_path.stat().st_ctime),
-                                "buffer_type": "backup",
-                                "retry_count": 0,
-                                "psn": "Unknown"
-                            }
-                            
-                            # Try to extract PSN and retry count
-                            try:
-                                if file_path.suffix.lower() == '.pkl':
-                                    with open(file_path, 'rb') as f:
-                                        content = pickle.load(f)
-                                        metadata = content.get('metadata', {})
-                                        file_info["retry_count"] = metadata.get("retry_count", 0)
-                                        file_info["psn"] = metadata.get("psn", "Unknown")
-                            except:
-                                # If we can't read the file, just use defaults
-                                pass
-                                
-                            file_data.append(file_info)
-                        except Exception as e:
-                            api_core.log_message(f"Error reading backup buffer file {file_path}: {e}", "ERROR")
-                
-                # Sort by creation date (newest first)
-                file_data.sort(key=lambda x: x["created"], reverse=True)
-                
-                # Update UI on main thread
-                QMetaObject.invokeMethod(self, "update_files_table", 
-                                      Qt.QueuedConnection,
-                                      Q_ARG(list, file_data))
-            except Exception as e:
-                api_core.log_message(f"Error loading buffer data: {e}", "ERROR")
-                
-                # Update UI on main thread
-                from PyQt5.QtCore import QMetaObject, Qt, Q_ARG
-                QMetaObject.invokeMethod(self, "show_loading_error", 
-                                      Qt.QueuedConnection,
-                                      Q_ARG(str, str(e)))
-                
-        threading.Thread(target=load_data, daemon=True).start()
+    def setup_ui(self):
+        """Set up the buffer management UI"""
+        main_layout = QVBoxLayout(self)
         
-    def update_buffer_stats(self, buffer_stats):
-        """Update the buffer statistics display
+        # Status section
+        status_group = QGroupBox("Buffer Status")
+        status_layout = QHBoxLayout(status_group)
         
-        Args:
-            buffer_stats (dict): Buffer statistics from api_core.get_buffer_stats()
-        """
-        # Update primary buffer label
-        primary_count = buffer_stats.get("buffer_count", 0)
-        if primary_count == 0:
-            self.primary_buffer_label.setText("Primary Buffer: Empty")
-            self.primary_buffer_label.setProperty("statusLabel", "good")
-        elif primary_count >= api_core.MAX_BUFFER_SIZE:
-            self.primary_buffer_label.setText(f"Primary Buffer: FULL ({primary_count} files)")
-            self.primary_buffer_label.setProperty("statusLabel", "error")
-        elif primary_count > api_core.MAX_BUFFER_SIZE * 0.8:
-            self.primary_buffer_label.setText(f"Primary Buffer: Warning ({primary_count} files)")
-            self.primary_buffer_label.setProperty("statusLabel", "warning")
-        else:
-            self.primary_buffer_label.setText(f"Primary Buffer: {primary_count} files")
-            self.primary_buffer_label.setProperty("statusLabel", "neutral")
+        # Buffer usage
+        buffer_frame = QFrame()
+        buffer_frame_layout = QVBoxLayout(buffer_frame)
+        buffer_frame_layout.setContentsMargins(0, 0, 0, 0)
+        
+        buffer_label = QLabel("Buffer Usage:")
+        buffer_label.setStyleSheet("font-weight: bold;")
+        
+        self.buffer_progress = QProgressBar()
+        self.buffer_progress.setRange(0, 100)
+        self.buffer_progress.setValue(0)
+        self.buffer_progress.setFormat("%v% (%p file(s))")
+        self.buffer_progress.setTextVisible(True)
+        
+        buffer_frame_layout.addWidget(buffer_label)
+        buffer_frame_layout.addWidget(self.buffer_progress)
+        
+        # API status
+        api_frame = QFrame()
+        api_frame_layout = QVBoxLayout(api_frame)
+        api_frame_layout.setContentsMargins(0, 0, 0, 0)
+        
+        api_label = QLabel("API Status:")
+        api_label.setStyleSheet("font-weight: bold;")
+        
+        self.api_status_label = QLabel("Unknown")
+        self.api_status_label.setStyleSheet("font-size: 14px; font-weight: bold; color: gray;")
+        
+        api_frame_layout.addWidget(api_label)
+        api_frame_layout.addWidget(self.api_status_label)
+        
+        # Controls
+        controls_frame = QFrame()
+        controls_layout = QVBoxLayout(controls_frame)
+        controls_layout.setContentsMargins(0, 0, 0, 0)
+        
+        self.pause_resume_btn = QPushButton("Pause API")
+        self.pause_resume_btn.clicked.connect(self.toggle_api_paused)
+        
+        refresh_btn = QPushButton("Refresh")
+        refresh_btn.clicked.connect(self.refresh_data)
+        
+        controls_layout.addWidget(self.pause_resume_btn)
+        controls_layout.addWidget(refresh_btn)
+        
+        # Add widgets to status layout
+        status_layout.addWidget(buffer_frame, 3)
+        status_layout.addWidget(api_frame, 2)
+        status_layout.addWidget(controls_frame, 1)
+        
+        main_layout.addWidget(status_group)
+        
+        # Splitter for buffer files and processing section
+        splitter = QSplitter(Qt.Vertical)
+        
+        # Buffer files section
+        buffer_files_group = QGroupBox("Buffer Files")
+        buffer_files_layout = QVBoxLayout(buffer_files_group)
+        
+        # Filter controls
+        filter_frame = QFrame()
+        filter_layout = QHBoxLayout(filter_frame)
+        filter_layout.setContentsMargins(0, 0, 0, 0)
+        
+        search_label = QLabel("Search:")
+        self.search_input = QLineEdit()
+        self.search_input.setPlaceholderText("Search by PSN...")
+        self.search_input.returnPressed.connect(self.filter_buffer_files)
+        
+        buffer_type_label = QLabel("Buffer Type:")
+        self.buffer_type_combo = QComboBox()
+        self.buffer_type_combo.addItems(["All", "Primary", "Backup"])
+        self.buffer_type_combo.currentTextChanged.connect(self.filter_buffer_files)
+        
+        retry_label = QLabel("Retry Count:")
+        self.retry_combo = QComboBox()
+        self.retry_combo.addItems(["All", "0", "1", "2", "3+"])
+        self.retry_combo.currentTextChanged.connect(self.filter_buffer_files)
+        
+        search_btn = QPushButton("Search")
+        search_btn.clicked.connect(self.filter_buffer_files)
+        
+        filter_layout.addWidget(search_label)
+        filter_layout.addWidget(self.search_input, 3)
+        filter_layout.addWidget(buffer_type_label)
+        filter_layout.addWidget(self.buffer_type_combo, 1)
+        filter_layout.addWidget(retry_label)
+        filter_layout.addWidget(self.retry_combo, 1)
+        filter_layout.addWidget(search_btn)
+        
+        buffer_files_layout.addWidget(filter_frame)
+        
+        # Buffer files table
+        self.buffer_table = QTableWidget(0, 7)
+        self.buffer_table.setHorizontalHeaderLabels([
+            "File Name", "PSN", "Buffer Type", "Timestamp", 
+            "Retry Count", "Selected", "Actions"
+        ])
+        self.buffer_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.buffer_table.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeToContents)
+        self.buffer_table.horizontalHeader().setSectionResizeMode(6, QHeaderView.ResizeToContents)
+        self.buffer_table.setAlternatingRowColors(True)
+        
+        buffer_files_layout.addWidget(self.buffer_table)
+        
+        # Selection controls
+        selection_frame = QFrame()
+        selection_layout = QHBoxLayout(selection_frame)
+        selection_layout.setContentsMargins(0, 0, 0, 0)
+        
+        self.select_all_checkbox = QCheckBox("Select All")
+        self.select_all_checkbox.stateChanged.connect(self.toggle_select_all)
+        
+        selection_count_label = QLabel("Selected:")
+        self.selection_count = QLabel("0")
+        
+        process_selected_btn = QPushButton("Process Selected")
+        process_selected_btn.clicked.connect(self.process_selected_files)
+        
+        selection_layout.addWidget(self.select_all_checkbox)
+        selection_layout.addStretch()
+        selection_layout.addWidget(selection_count_label)
+        selection_layout.addWidget(self.selection_count)
+        selection_layout.addWidget(process_selected_btn)
+        
+        buffer_files_layout.addWidget(selection_frame)
+        
+        # Processing section
+        processing_group = QGroupBox("Processing")
+        processing_layout = QVBoxLayout(processing_group)
+        
+        # Progress bar
+        self.processing_progress = QProgressBar()
+        self.processing_progress.setRange(0, 100)
+        self.processing_progress.setValue(0)
+        self.processing_progress.setTextVisible(True)
+        
+        # Status label
+        self.processing_status = QLabel("Ready")
+        
+        # Controls
+        processing_controls = QHBoxLayout()
+        
+        self.start_processing_btn = QPushButton("Start Processing All")
+        self.start_processing_btn.clicked.connect(self.process_all_files)
+        
+        self.stop_processing_btn = QPushButton("Stop Processing")
+        self.stop_processing_btn.clicked.connect(self.stop_processing)
+        self.stop_processing_btn.setEnabled(False)
+        
+        processing_controls.addWidget(self.start_processing_btn)
+        processing_controls.addWidget(self.stop_processing_btn)
+        
+        # Add widgets to processing layout
+        processing_layout.addWidget(self.processing_progress)
+        processing_layout.addWidget(self.processing_status)
+        processing_layout.addLayout(processing_controls)
+        
+        # Add widgets to splitter
+        splitter.addWidget(buffer_files_group)
+        splitter.addWidget(processing_group)
+        
+        # Set splitter sizes
+        splitter.setSizes([300, 100])
+        
+        main_layout.addWidget(splitter)
+    
+    @pyqtSlot()
+    def refresh_data(self):
+        """Refresh buffer data"""
+        try:
+            # Get buffer stats
+            buffer_stats = self.api_manager.get_buffer_stats()
             
-        # Update backup buffer label
-        backup_count = buffer_stats.get("backup_buffer_count", 0)
-        if backup_count == 0:
-            self.backup_buffer_label.setText("Backup Buffer: Empty")
-            self.backup_buffer_label.setProperty("statusLabel", "good")
-        else:
-            self.backup_buffer_label.setText(f"Backup Buffer: {backup_count} files")
-            self.backup_buffer_label.setProperty("statusLabel", "warning")
+            # Update progress bar
+            self.buffer_progress.setValue(buffer_stats['buffer_usage_percent'])
+            self.buffer_progress.setFormat(
+                f"{buffer_stats['buffer_usage_percent']:.1f}% ({buffer_stats['total_files']} file(s))"
+            )
             
-        # Update API status label
-        api_paused = buffer_stats.get("api_paused", False)
-        if api_paused:
-            self.api_status_label.setText("API Status: PAUSED")
-            self.api_status_label.setProperty("statusLabel", "error")
-        else:
-            self.api_status_label.setText("API Status: Active")
-            self.api_status_label.setProperty("statusLabel", "good")
+            # Set color based on usage
+            if buffer_stats['buffer_usage_percent'] >= 80:
+                self.buffer_progress.setStyleSheet(f"QProgressBar::chunk {{ background-color: {DANGER_COLOR}; }}")
+            elif buffer_stats['buffer_usage_percent'] >= 50:
+                self.buffer_progress.setStyleSheet(f"QProgressBar::chunk {{ background-color: {WARNING_COLOR}; }}")
+            else:
+                self.buffer_progress.setStyleSheet(f"QProgressBar::chunk {{ background-color: {SUCCESS_COLOR}; }}")
             
-        # Force style refresh for labels
-        for label in [self.primary_buffer_label, self.backup_buffer_label, self.api_status_label]:
-            label.style().unpolish(label)
-            label.style().polish(label)
+            # Update API status
+            if buffer_stats['api_paused']:
+                self.api_status_label.setText("Paused")
+                self.api_status_label.setStyleSheet("font-size: 14px; font-weight: bold; color: orange;")
+                self.pause_resume_btn.setText("Resume API")
+            else:
+                self.api_status_label.setText("Active")
+                self.api_status_label.setStyleSheet("font-size: 14px; font-weight: bold; color: green;")
+                self.pause_resume_btn.setText("Pause API")
             
-    def update_files_table(self, file_data):
-        """Update the files table with buffer file data
-        
-        Args:
-            file_data (list): List of dictionaries with buffer file info
-        """
+            # Get buffer files
+            self.buffer_files = self.api_manager.get_buffer_files()
+            
+            # Update table
+            self.update_buffer_table()
+            
+        except Exception as e:
+            self.logger.error(f"Error refreshing buffer data: {e}")
+            QMessageBox.critical(self, "Error", f"Failed to refresh buffer data: {str(e)}")
+    
+    def update_buffer_table(self):
+        """Update the buffer files table"""
         # Clear table
-        self.files_table.setRowCount(0)
+        self.buffer_table.setRowCount(0)
         
-        # Add data to table
-        self.files_table.setRowCount(len(file_data))
+        # Filter files
+        filtered_files = self.filter_files()
         
-        for row, file_info in enumerate(file_data):
-            # File name
-            filename_item = QTableWidgetItem(file_info["filename"])
-            filename_item.setData(Qt.UserRole, file_info["path"])  # Store full path for later use
-            self.files_table.setItem(row, 0, filename_item)
+        # Add rows
+        for i, file in enumerate(filtered_files):
+            self.buffer_table.insertRow(i)
             
-            # PSN
-            psn_item = QTableWidgetItem(file_info["psn"])
-            self.files_table.setItem(row, 1, psn_item)
+            # Set data
+            self.buffer_table.setItem(i, 0, QTableWidgetItem(file['file_name']))
+            self.buffer_table.setItem(i, 1, QTableWidgetItem(file['psn']))
+            self.buffer_table.setItem(i, 2, QTableWidgetItem(file['buffer_type'].capitalize()))
+            self.buffer_table.setItem(i, 3, QTableWidgetItem(file['timestamp']))
+            self.buffer_table.setItem(i, 4, QTableWidgetItem(str(file['retry_count'])))
             
-            # Size (formatted)
-            size_kb = file_info["size"] / 1024
-            size_text = f"{size_kb:.1f} KB" if size_kb < 1024 else f"{size_kb/1024:.1f} MB"
-            size_item = QTableWidgetItem(size_text)
-            size_item.setData(Qt.UserRole, file_info["size"])  # Store raw size for sorting
-            self.files_table.setItem(row, 2, size_item)
+            # Add checkbox for selection
+            checkbox = QCheckBox()
+            checkbox.setChecked(False)
+            checkbox.stateChanged.connect(self.update_selection_count)
             
-            # Created date
-            created_text = file_info["created"].strftime("%Y-%m-%d %H:%M:%S")
-            created_item = QTableWidgetItem(created_text)
-            created_item.setData(Qt.UserRole, file_info["created"].timestamp())  # Store timestamp for sorting
-            self.files_table.setItem(row, 3, created_item)
+            checkbox_cell = QWidget()
+            checkbox_layout = QHBoxLayout(checkbox_cell)
+            checkbox_layout.addWidget(checkbox)
+            checkbox_layout.setAlignment(Qt.AlignCenter)
+            checkbox_layout.setContentsMargins(0, 0, 0, 0)
             
-            # Buffer type
-            buffer_type_item = QTableWidgetItem(file_info["buffer_type"].capitalize())
-            self.files_table.setItem(row, 4, buffer_type_item)
+            self.buffer_table.setCellWidget(i, 5, checkbox_cell)
             
-            # Retry count
-            retry_item = QTableWidgetItem(str(file_info["retry_count"]))
-            retry_item.setData(Qt.UserRole, file_info["retry_count"])  # Store raw count for sorting
-            self.files_table.setItem(row, 5, retry_item)
+            # Add action buttons
+            actions_widget = QWidget()
+            actions_layout = QHBoxLayout(actions_widget)
+            actions_layout.setContentsMargins(0, 0, 0, 0)
             
-        # Reset preview
-        self.preview_text.clear()
-        self.process_selected_button.setEnabled(False)
-        self.delete_selected_button.setEnabled(False)
+            process_btn = QPushButton("Process")
+            process_btn.setProperty("file_path", file['file_path'])
+            process_btn.clicked.connect(self.process_single_file)
+            
+            view_btn = QPushButton("View")
+            view_btn.setProperty("file_path", file['file_path'])
+            view_btn.setProperty("psn", file['psn'])
+            view_btn.clicked.connect(self.view_file_contents)
+            
+            actions_layout.addWidget(process_btn)
+            actions_layout.addWidget(view_btn)
+            
+            self.buffer_table.setCellWidget(i, 6, actions_widget)
         
-        # Restore cursor and update status
-        QApplication.restoreOverrideCursor()
-        self.status_bar.setText(f"Loaded {len(file_data)} buffer files")
+        # Reset selection count
+        self.update_selection_count()
+    
+    def filter_files(self):
+        """Filter buffer files based on current filters"""
+        search_text = self.search_input.text().lower()
+        buffer_type = self.buffer_type_combo.currentText().lower()
+        retry_count = self.retry_combo.currentText()
         
-    def show_loading_error(self, error_message):
-        """Show error when loading buffer data fails
+        filtered_files = []
         
-        Args:
-            error_message (str): Error message to display
-        """
-        QApplication.restoreOverrideCursor()
-        self.status_bar.setText(f"Error loading buffer data: {error_message}")
+        for file in self.buffer_files:
+            # Filter by search text
+            if search_text and search_text not in file['psn'].lower():
+                continue
+            
+            # Filter by buffer type
+            if buffer_type != "all" and file['buffer_type'] != buffer_type:
+                continue
+                
+            # Filter by retry count
+            if retry_count != "All":
+                if retry_count == "3+" and file['retry_count'] < 3:
+                    continue
+                elif retry_count != "3+" and str(file['retry_count']) != retry_count:
+                    continue
+            
+            filtered_files.append(file)
         
-        QMessageBox.critical(self, "Buffer Data Error",
-                           f"Failed to load buffer data:\n\n{error_message}")
+        return filtered_files
+    
+    def filter_buffer_files(self):
+        """Apply filters and update the buffer table"""
+        self.update_buffer_table()
+    
+    def toggle_select_all(self, state):
+        """Toggle select all checkboxes"""
+        for row in range(self.buffer_table.rowCount()):
+            checkbox_widget = self.buffer_table.cellWidget(row, 5)
+            if checkbox_widget:
+                checkbox = checkbox_widget.findChild(QCheckBox)
+                if checkbox:
+                    checkbox.setChecked(state == Qt.Checked)
         
-    def update_file_preview(self):
-        """Update the file preview based on selected file"""
-        selected_items = self.files_table.selectedItems()
-        if not selected_items:
-            self.preview_text.clear()
-            self.process_selected_button.setEnabled(False)
-            self.delete_selected_button.setEnabled(False)
+        self.update_selection_count()
+    
+    def update_selection_count(self):
+        """Update the selection count"""
+        count = 0
+        for row in range(self.buffer_table.rowCount()):
+            checkbox_widget = self.buffer_table.cellWidget(row, 5)
+            if checkbox_widget:
+                checkbox = checkbox_widget.findChild(QCheckBox)
+                if checkbox and checkbox.isChecked():
+                    count += 1
+        
+        self.selection_count.setText(str(count))
+    
+    def get_selected_files(self):
+        """Get the file paths of selected files"""
+        selected_paths = []
+        
+        for row in range(self.buffer_table.rowCount()):
+            checkbox_widget = self.buffer_table.cellWidget(row, 5)
+            if checkbox_widget:
+                checkbox = checkbox_widget.findChild(QCheckBox)
+                if checkbox and checkbox.isChecked():
+                    file_name = self.buffer_table.item(row, 0).text()
+                    
+                    # Find the corresponding file path
+                    for file in self.buffer_files:
+                        if file['file_name'] == file_name:
+                            selected_paths.append(file['file_path'])
+                            break
+        
+        return selected_paths
+    
+    def process_selected_files(self):
+        """Process selected buffer files"""
+        selected_paths = self.get_selected_files()
+        
+        if not selected_paths:
+            QMessageBox.warning(self, "No Files Selected", "Please select at least one file to process.")
             return
-            
-        # Get file path from first column of selected row
-        row = selected_items[0].row()
-        file_path = self.files_table.item(row, 0).data(Qt.UserRole)
         
-        # Enable buttons
-        self.process_selected_button.setEnabled(True)
-        self.delete_selected_button.setEnabled(True)
-        
-        # Load and display file content
-        try:
-            file_path_obj = Path(file_path)
-            if file_path_obj.suffix.lower() == '.json':
-                with open(file_path, 'r') as f:
-                    content = json.load(f)
-                    self.preview_text.setText(json.dumps(content, indent=2))
-            elif file_path_obj.suffix.lower() == '.pkl':
-                with open(file_path, 'rb') as f:
-                    content = pickle.load(f)
-                    # Convert pickle content to readable JSON
-                    self.preview_text.setText(json.dumps(content, indent=2, default=str))
-            else:
-                self.preview_text.setText(f"Unsupported file format: {file_path_obj.suffix}")
-        except Exception as e:
-            self.preview_text.setText(f"Error loading file: {e}")
-            
-    def process_selected_file(self):
-        """Process the currently selected buffer file"""
-        selected_items = self.files_table.selectedItems()
-        if not selected_items:
-            return
-            
-        # Get file path from first column of selected row
-        row = selected_items[0].row()
-        file_path = self.files_table.item(row, 0).data(Qt.UserRole)
-        file_name = self.files_table.item(row, 0).text()
-        
-        # Confirm
         reply = QMessageBox.question(
-            self,
-            "Process Buffer File",
-            f"Process the selected buffer file?\n\n{file_name}",
+            self, "Process Files",
+            f"Are you sure you want to process {len(selected_paths)} selected file(s)?",
             QMessageBox.Yes | QMessageBox.No,
             QMessageBox.No
         )
         
-        if reply != QMessageBox.Yes:
-            return
-            
-        # Process in background thread
-        self.status_bar.setText(f"Processing file: {file_name}...")
-        QApplication.setOverrideCursor(Qt.WaitCursor)
-        
-        def process_thread():
-            try:
-                success = api_core.retry_buffer_file(file_path)
-                
-                # Update UI on main thread
-                from PyQt5.QtCore import QMetaObject, Qt, Q_ARG
-                QMetaObject.invokeMethod(self, "file_processing_complete", 
-                                      Qt.QueuedConnection,
-                                      Q_ARG(bool, success),
-                                      Q_ARG(str, file_name))
-            except Exception as e:
-                api_core.log_message(f"Error processing buffer file: {e}", "ERROR")
-                
-                # Update UI on main thread
-                from PyQt5.QtCore import QMetaObject, Qt, Q_ARG
-                QMetaObject.invokeMethod(self, "file_processing_error", 
-                                      Qt.QueuedConnection,
-                                      Q_ARG(str, str(e)),
-                                      Q_ARG(str, file_name))
-                
-        threading.Thread(target=process_thread, daemon=True).start()
-        
-    def file_processing_complete(self, success, file_name):
-        """Handle completion of file processing
-        
-        Args:
-            success (bool): Whether processing was successful
-            file_name (str): Name of the processed file
-        """
-        QApplication.restoreOverrideCursor()
-        
-        if success:
-            self.status_bar.setText(f"Successfully processed file: {file_name}")
-            self.refresh_buffer_data()  # Refresh list since file may be gone
-            self.refresh_requested.emit()  # Signal main window to refresh stats
-        else:
-            self.status_bar.setText(f"Failed to process file: {file_name}")
-            QMessageBox.warning(self, "Processing Failed",
-                              f"Failed to process buffer file: {file_name}\n\n"
-                              "The file has been kept in the buffer with increased retry count.")
-            self.refresh_buffer_data()  # Refresh to show updated retry count
-            
-    def file_processing_error(self, error_message, file_name):
-        """Handle error during file processing
-        
-        Args:
-            error_message (str): Error message
-            file_name (str): Name of the file being processed
-        """
-        QApplication.restoreOverrideCursor()
-        self.status_bar.setText(f"Error processing file: {file_name}")
-        
-        QMessageBox.critical(self, "Processing Error",
-                           f"Error processing buffer file: {file_name}\n\n{error_message}")
-        
-    def delete_selected_file(self):
-        """Delete the currently selected buffer file"""
-        selected_items = self.files_table.selectedItems()
-        if not selected_items:
-            return
-            
-        # Get file path from first column of selected row
-        row = selected_items[0].row()
-        file_path = self.files_table.item(row, 0).data(Qt.UserRole)
-        file_name = self.files_table.item(row, 0).text()
-        
-        # Confirm
-        reply = QMessageBox.question(
-            self,
-            "Delete Buffer File",
-            f"Delete the selected buffer file?\n\n{file_name}\n\nThis action cannot be undone.",
-            QMessageBox.Yes | QMessageBox.No,
-            QMessageBox.No
-        )
-        
-        if reply != QMessageBox.Yes:
-            return
-            
-        # Delete file
-        try:
-            if api_core.delete_buffer_file(file_path):
-                self.status_bar.setText(f"Deleted file: {file_name}")
-                self.refresh_buffer_data()  # Refresh list
-                self.refresh_requested.emit()  # Signal main window to refresh stats
-            else:
-                self.status_bar.setText(f"Failed to delete file: {file_name}")
-                QMessageBox.warning(self, "Delete Failed",
-                                  f"Failed to delete buffer file: {file_name}")
-        except Exception as e:
-            self.status_bar.setText(f"Error deleting file: {file_name}")
-            QMessageBox.critical(self, "Delete Error",
-                               f"Error deleting buffer file: {file_name}\n\n{str(e)}")
-            
+        if reply == QMessageBox.Yes:
+            self.start_processing(selected_paths)
+    
     def process_all_files(self):
         """Process all buffer files"""
-        # Confirm
+        if not self.buffer_files:
+            QMessageBox.information(self, "No Files", "There are no buffer files to process.")
+            return
+        
         reply = QMessageBox.question(
-            self,
-            "Process All Buffer Files",
-            "Process all buffered data files?\n\nThis may take some time depending on the number of files.",
+            self, "Process All Files",
+            f"Are you sure you want to process all {len(self.buffer_files)} buffer file(s)?",
             QMessageBox.Yes | QMessageBox.No,
             QMessageBox.No
         )
         
-        if reply != QMessageBox.Yes:
-            return
-            
-        # Process in background thread
-        self.status_bar.setText("Processing all buffer files...")
-        QApplication.setOverrideCursor(Qt.WaitCursor)
+        if reply == QMessageBox.Yes:
+            file_paths = [file['file_path'] for file in self.buffer_files]
+            self.start_processing(file_paths)
+    
+    def process_single_file(self):
+        """Process a single buffer file"""
+        sender = self.sender()
+        file_path = sender.property("file_path")
         
-        def process_thread():
-            try:
-                result = api_core.process_all_buffer_files()
-                
-                # Update UI on main thread
-                from PyQt5.QtCore import QMetaObject, Qt, Q_ARG
-                QMetaObject.invokeMethod(self, "all_files_processing_complete", 
-                                      Qt.QueuedConnection,
-                                      Q_ARG(dict, result))
-            except Exception as e:
-                api_core.log_message(f"Error processing all buffer files: {e}", "ERROR")
-                
-                # Update UI on main thread
-                from PyQt5.QtCore import QMetaObject, Qt, Q_ARG
-                QMetaObject.invokeMethod(self, "all_files_processing_error", 
-                                      Qt.QueuedConnection,
-                                      Q_ARG(str, str(e)))
-                
-        threading.Thread(target=process_thread, daemon=True).start()
-        
-    def all_files_processing_complete(self, result):
-        """Handle completion of processing all files
-        
-        Args:
-            result (dict): Processing result
-        """
-        QApplication.restoreOverrideCursor()
-        
-        success_count = result.get("success_count", 0)
-        fail_count = result.get("fail_count", 0)
-        total = result.get("total", 0)
-        
-        if total == 0:
-            self.status_bar.setText("No buffer files to process")
-            QMessageBox.information(self, "Buffer Processing",
-                                  "No buffer files found to process.")
-        elif fail_count == 0:
-            self.status_bar.setText(f"Successfully processed all {total} buffer files")
-            QMessageBox.information(self, "Buffer Processing",
-                                  f"Successfully processed all {total} buffer files.")
-        else:
-            self.status_bar.setText(f"Processed buffer files with issues. Success: {success_count}, Failed: {fail_count}")
-            QMessageBox.warning(self, "Buffer Processing",
-                               f"Processed {total} buffer files with some issues.\n\n"
-                               f"Successfully processed: {success_count}\n"
-                               f"Failed to process: {fail_count}")
-                               
-        self.refresh_buffer_data()  # Refresh list
-        self.refresh_requested.emit()  # Signal main window to refresh stats
-        
-    def all_files_processing_error(self, error_message):
-        """Handle error during processing all files
-        
-        Args:
-            error_message (str): Error message
-        """
-        QApplication.restoreOverrideCursor()
-        self.status_bar.setText(f"Error processing buffer files: {error_message}")
-        
-        QMessageBox.critical(self, "Processing Error",
-                           f"Error processing buffer files:\n\n{error_message}")
-        
-    def clear_all_files(self):
-        """Clear all buffer files"""
-        # Confirm with double confirmation for destructive action
         reply = QMessageBox.question(
-            self,
-            "Clear All Buffer Files",
-            "Delete ALL buffered data files?\n\nThis action cannot be undone.",
+            self, "Process File",
+            f"Are you sure you want to process this file?",
             QMessageBox.Yes | QMessageBox.No,
             QMessageBox.No
         )
         
-        if reply != QMessageBox.Yes:
+        if reply == QMessageBox.Yes:
+            self.start_processing([file_path])
+    
+    def start_processing(self, file_paths):
+        """Start processing files in a background thread"""
+        if self.processor_thread and self.processor_thread.isRunning():
+            QMessageBox.warning(self, "Processing in Progress", "Files are already being processed.")
             return
+        
+        # Create and start the processing thread
+        self.processor_thread = BufferProcessorThread(self.api_manager, file_paths)
+        
+        # Connect signals
+        self.processor_thread.progress.connect(self.update_processing_progress)
+        self.processor_thread.file_processed.connect(self.on_file_processed)
+        self.processor_thread.processing_complete.connect(self.on_processing_complete)
+        
+        # Update UI
+        self.processing_status.setText("Processing files...")
+        self.processing_progress.setValue(0)
+        self.processing_progress.setMaximum(len(file_paths))
+        
+        self.start_processing_btn.setEnabled(False)
+        self.stop_processing_btn.setEnabled(True)
+        
+        # Start the thread
+        self.processor_thread.start()
+    
+    def stop_processing(self):
+        """Stop the processing thread"""
+        if self.processor_thread and self.processor_thread.isRunning():
+            reply = QMessageBox.question(
+                self, "Stop Processing",
+                "Are you sure you want to stop processing?",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No
+            )
             
-        # Second confirmation
-        reply = QMessageBox.warning(
-            self,
-            "Confirm Clear All Buffer Files",
-            "ARE YOU SURE? All buffered data will be permanently DELETED!",
-            QMessageBox.Yes | QMessageBox.No,
-            QMessageBox.No
-        )
+            if reply == QMessageBox.Yes:
+                self.processor_thread.stop()
+                self.processing_status.setText("Stopping...")
+    
+    def update_processing_progress(self, current, total):
+        """Update the processing progress bar"""
+        self.processing_progress.setValue(current)
+        self.processing_progress.setMaximum(total)
+        self.processing_status.setText(f"Processed {current} of {total} files...")
+    
+    def on_file_processed(self, file_path, success, message):
+        """Handle a file being processed"""
+        status = "Success" if success else "Failed"
+        timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         
-        if reply != QMessageBox.Yes:
-            return
-            
-        # Run clear operation in background thread
-        self.status_bar.setText("Clearing buffer files...")
-        QApplication.setOverrideCursor(Qt.WaitCursor)
+        log_message = f"{timestamp} - {status}: {message} - File: {file_path}"
         
-        def clear_thread():
-            try:
-                deleted_count = 0
-                
-                # Clear primary buffer
-                if Path(api_core.BUFFER_DIR).exists():
-                    for file_path in Path(api_core.BUFFER_DIR).glob(f"{api_core.BUFFER_FILE_PREFIX}*"):
-                        try:
-                            os.remove(file_path)
-                            deleted_count += 1
-                        except Exception as e:
-                            api_core.log_message(f"Error deleting buffer file {file_path}: {e}", "ERROR")
-                
-                # Clear backup buffer
-                if Path(api_core.BACKUP_BUFFER_DIR).exists():
-                    for file_path in Path(api_core.BACKUP_BUFFER_DIR).glob(f"{api_core.BUFFER_FILE_PREFIX}*"):
-                        try:
-                            os.remove(file_path)
-                            deleted_count += 1
-                        except Exception as e:
-                            api_core.log_message(f"Error deleting backup buffer file {file_path}: {e}", "ERROR")
-                
-                # Update UI on main thread
-                from PyQt5.QtCore import QMetaObject, Qt, Q_ARG
-                QMetaObject.invokeMethod(self, "clear_all_complete", 
-                                      Qt.QueuedConnection,
-                                      Q_ARG(int, deleted_count))
-            except Exception as e:
-                api_core.log_message(f"Error clearing buffer files: {e}", "ERROR")
-                
-                # Update UI on main thread
-                from PyQt5.QtCore import QMetaObject, Qt, Q_ARG
-                QMetaObject.invokeMethod(self, "clear_all_error", 
-                                      Qt.QueuedConnection,
-                                      Q_ARG(str, str(e)))
-                
-        threading.Thread(target=clear_thread, daemon=True).start()
-        
-    def clear_all_complete(self, deleted_count):
-        """Handle completion of clearing all files
-        
-        Args:
-            deleted_count (int): Number of deleted files
-        """
-        QApplication.restoreOverrideCursor()
-        
-        self.status_bar.setText(f"Deleted {deleted_count} buffer files")
-        QMessageBox.information(self, "Buffer Cleared",
-                              f"Successfully deleted {deleted_count} buffer files.")
-                              
-        self.refresh_buffer_data()  # Refresh list
-        self.refresh_requested.emit()  # Signal main window to refresh stats
-        
-    def clear_all_error(self, error_message):
-        """Handle error during clearing all files
-        
-        Args:
-            error_message (str): Error message
-        """
-        QApplication.restoreOverrideCursor()
-        self.status_bar.setText(f"Error clearing buffer files: {error_message}")
-        
-        QMessageBox.critical(self, "Clear Error",
-                           f"Error clearing buffer files:\n\n{error_message}")
-        
-    def export_files(self):
-        """Export buffer files to a directory"""
-        # Get directory to export to
-        export_dir = QFileDialog.getExistingDirectory(
-            self,
-            "Select Export Directory",
-            "",
-            QFileDialog.ShowDirsOnly | QFileDialog.DontResolveSymlinks
-        )
-        
-        if not export_dir:
-            return
-            
-        # Run export in background thread
-        self.status_bar.setText("Exporting buffer files...")
-        QApplication.setOverrideCursor(Qt.WaitCursor)
-        
-        def export_thread():
-            try:
-                export_count = 0
-                failed_count = 0
-                
-                # Export primary buffer files
-                if Path(api_core.BUFFER_DIR).exists():
-                    for file_path in Path(api_core.BUFFER_DIR).glob(f"{api_core.BUFFER_FILE_PREFIX}*"):
-                        try:
-                            dest_path = Path(export_dir) / file_path.name
-                            # Use copy2 to preserve metadata
-                            import shutil
-                            shutil.copy2(file_path, dest_path)
-                            export_count += 1
-                        except Exception as e:
-                            api_core.log_message(f"Error exporting buffer file {file_path}: {e}", "ERROR")
-                            failed_count += 1
-                
-                # Export backup buffer files
-                if Path(api_core.BACKUP_BUFFER_DIR).exists():
-                    for file_path in Path(api_core.BACKUP_BUFFER_DIR).glob(f"{api_core.BUFFER_FILE_PREFIX}*"):
-                        try:
-                            dest_path = Path(export_dir) / file_path.name
-                            # Use copy2 to preserve metadata
-                            import shutil
-                            shutil.copy2(file_path, dest_path)
-                            export_count += 1
-                        except Exception as e:
-                            api_core.log_message(f"Error exporting backup buffer file {file_path}: {e}", "ERROR")
-                            failed_count += 1
-                
-                # Update UI on main thread
-                from PyQt5.QtCore import QMetaObject, Qt, Q_ARG
-                QMetaObject.invokeMethod(self, "export_complete", 
-                                      Qt.QueuedConnection,
-                                      Q_ARG(int, export_count),
-                                      Q_ARG(int, failed_count),
-                                      Q_ARG(str, export_dir))
-            except Exception as e:
-                api_core.log_message(f"Error exporting buffer files: {e}", "ERROR")
-                
-                # Update UI on main thread
-                from PyQt5.QtCore import QMetaObject, Qt, Q_ARG
-                QMetaObject.invokeMethod(self, "export_error", 
-                                      Qt.QueuedConnection,
-                                      Q_ARG(str, str(e)))
-                
-        threading.Thread(target=export_thread, daemon=True).start()
-        
-    def export_complete(self, export_count, failed_count, export_dir):
-        """Handle completion of exporting files
-        
-        Args:
-            export_count (int): Number of exported files
-            failed_count (int): Number of files that failed to export
-            export_dir (str): Export directory
-        """
-        QApplication.restoreOverrideCursor()
-        
-        if failed_count == 0:
-            self.status_bar.setText(f"Exported {export_count} buffer files to {export_dir}")
-            QMessageBox.information(self, "Export Complete",
-                                  f"Successfully exported {export_count} buffer files to:\n\n{export_dir}")
+        if success:
+            self.logger.info(log_message)
         else:
-            self.status_bar.setText(f"Exported {export_count} buffer files with {failed_count} failures")
-            QMessageBox.warning(self, "Export Partial",
-                               f"Exported {export_count} buffer files with {failed_count} failures to:\n\n{export_dir}")
+            self.logger.error(log_message)
+    
+    def on_processing_complete(self):
+        """Handle processing completion"""
+        self.processing_status.setText("Processing complete!")
         
-    def export_error(self, error_message):
-        """Handle error during exporting files
+        self.start_processing_btn.setEnabled(True)
+        self.stop_processing_btn.setEnabled(False)
         
-        Args:
-            error_message (str): Error message
-        """
-        QApplication.restoreOverrideCursor()
-        self.status_bar.setText(f"Error exporting buffer files: {error_message}")
+        # Refresh data
+        self.refresh_data()
         
-        QMessageBox.critical(self, "Export Error",
-                           f"Error exporting buffer files:\n\n{error_message}")
+        QMessageBox.information(self, "Processing Complete", "File processing has been completed.")
+    
+    def toggle_api_paused(self):
+        """Toggle the API paused state"""
+        current_state = self.api_manager.api_paused
+        new_state = not current_state
         
-    def show_context_menu(self, position):
-        """Show context menu for table items
+        message = "pause" if new_state else "resume"
+        reply = QMessageBox.question(
+            self, f"{message.capitalize()} API",
+            f"Are you sure you want to {message} the API?",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No
+        )
         
-        Args:
-            position: Position where right-click occurred
-        """
-        selected_items = self.files_table.selectedItems()
-        if not selected_items:
-            return
+        if reply == QMessageBox.Yes:
+            self.api_manager.set_api_paused(new_state)
+            self.refresh_data()
+    
+    def view_file_contents(self):
+        """View the contents of a buffer file"""
+        sender = self.sender()
+        file_path = sender.property("file_path")
+        psn = sender.property("psn")
+        
+        try:
+            # Display a message box with file info
+            QMessageBox.information(
+                self, 
+                f"File Details - PSN: {psn}",
+                f"File Path: {file_path}\n\nThis feature does not display the full file contents to prevent UI lag."
+            )
             
-        # Create menu
-        context_menu = QMenu(self)
-        
-        process_action = context_menu.addAction("Process File")
-        delete_action = context_menu.addAction("Delete File")
-        context_menu.addSeparator()
-        view_action = context_menu.addAction("View File Contents")
-        
-        # Show menu and get selected action
-        action = context_menu.exec_(QCursor.pos())
-        
-        if action == process_action:
-            self.process_selected_file()
-        elif action == delete_action:
-            self.delete_selected_file()
-        elif action == view_action:
-            # Already showing preview, but could enhance to show in separate window
-            pass
+        except Exception as e:
+            self.logger.error(f"Error viewing file contents: {e}")
+            QMessageBox.critical(self, "Error", f"Failed to view file contents: {str(e)}")

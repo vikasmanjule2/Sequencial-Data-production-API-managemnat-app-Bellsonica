@@ -1,0 +1,11 @@
+[project]
+name = "repl-nix-workspace"
+version = "0.1.0"
+description = "Add your description here"
+requires-python = ">=3.11"
+dependencies = [
+    "matplotlib>=3.10.1",
+    "pyodbc>=5.2.0",
+    "pyqt5>=5.15.11",
+    "requests>=2.32.3",
+]
