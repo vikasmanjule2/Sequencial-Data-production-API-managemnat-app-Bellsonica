@@ -5,12 +5,19 @@ from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, 
     QPushButton, QTableWidget, QTableWidgetItem,
     QComboBox, QLineEdit, QFrame, QHeaderView,
-    QSplitter, QMessageBox, QTabWidget, QDateEdit
+    QSplitter, QMessageBox, QTabWidget, QDateEdit,
+    QTabBar
 )
 from PyQt5.QtCore import Qt, QTimer, pyqtSlot, QDate
-from PyQt5.QtGui import QIcon, QFont
+from PyQt5.QtGui import QIcon, QFont, QColor
 
 from ui.styles import PRIMARY_COLOR, SECONDARY_COLOR, DANGER_COLOR
+
+class CustomTabBar(QTabBar):
+    def tabSizeHint(self, index):
+        size = super().tabSizeHint(index)
+        size.setWidth(200)  # Set a fixed width
+        return size
 
 class TerminalDataWidget(QWidget):
     def __init__(self, db_manager, logger=None):
@@ -45,6 +52,12 @@ class TerminalDataWidget(QWidget):
         
         # Create tab widget
         tab_widget = QTabWidget()
+        tab_widget.setObjectName("terminalDataTab")  # Add object name
+        tab_widget.setDocumentMode(False)
+        tab_widget.setTabPosition(QTabWidget.North)
+        tab_widget.setMovable(True)
+        tab_widget.setUsesScrollButtons(True)
+        tab_widget.setTabBar(CustomTabBar())
         
         # Terminal Data Tab
         terminal_tab = QWidget()
@@ -300,7 +313,14 @@ class TerminalDataWidget(QWidget):
             self.terminal_table.setItem(i, 4, QTableWidgetItem(entry['MODEL'] or ''))
             self.terminal_table.setItem(i, 5, QTableWidgetItem(entry['MODEL_DESC'] or ''))
             self.terminal_table.setItem(i, 6, QTableWidgetItem(entry['COLOR_CODE'] or ''))
-            self.terminal_table.setItem(i, 7, QTableWidgetItem(entry['OK_NG'] or ''))
+            
+            # Set OK_NG status with color coding
+            ok_ng_item = QTableWidgetItem(entry['OK_NG'] or '')
+            if entry['OK_NG'] and entry['OK_NG'].startswith('NG:'):
+                ok_ng_item.setBackground(QColor(255, 200, 200))  # Light red for NG
+            elif entry['OK_NG'] == 'OK':
+                ok_ng_item.setBackground(QColor(200, 255, 200))  # Light green for OK
+            self.terminal_table.setItem(i, 7, ok_ng_item)
             
             # Format dates
             created_at = entry['created_at']

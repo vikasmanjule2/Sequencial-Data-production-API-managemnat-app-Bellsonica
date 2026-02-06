@@ -1,0 +1,73 @@
+('D:\\PROJECTS 2025\\BELSONICA\\Sequencial _data_software v007 '
+ 'FINAL\\Sequencial _data_software v007 FINAL\\build\\API Management '
+ 'System\\API Management System.pkg',
+ {'BINARY': True,
+  'DATA': True,
+  'EXECUTABLE': True,
+  'EXTENSION': True,
+  'PYMODULE': True,
+  'PYSOURCE': True,
+  'PYZ': False,
+  'SPLASH': True,
+  'SYMLINK': False},
+ [('pyi-contents-directory _internal', '', 'OPTION'),
+  ('PYZ-00.pyz',
+   'D:\\PROJECTS 2025\\BELSONICA\\Sequencial _data_software v007 '
+   'FINAL\\Sequencial _data_software v007 FINAL\\build\\API Management '
+   'System\\PYZ-00.pyz',
+   'PYZ'),
+  ('struct',
+   'D:\\PROJECTS 2025\\BELSONICA\\Sequencial _data_software v007 '
+   'FINAL\\Sequencial _data_software v007 FINAL\\build\\API Management '
+   'System\\localpycs\\struct.pyc',
+   'PYMODULE'),
+  ('pyimod01_archive',
+   'D:\\PROJECTS 2025\\BELSONICA\\Sequencial _data_software v007 '
+   'FINAL\\Sequencial _data_software v007 FINAL\\build\\API Management '
+   'System\\localpycs\\pyimod01_archive.pyc',
+   'PYMODULE'),
+  ('pyimod02_importers',
+   'D:\\PROJECTS 2025\\BELSONICA\\Sequencial _data_software v007 '
+   'FINAL\\Sequencial _data_software v007 FINAL\\build\\API Management '
+   'System\\localpycs\\pyimod02_importers.pyc',
+   'PYMODULE'),
+  ('pyimod03_ctypes',
+   'D:\\PROJECTS 2025\\BELSONICA\\Sequencial _data_software v007 '
+   'FINAL\\Sequencial _data_software v007 FINAL\\build\\API Management '
+   'System\\localpycs\\pyimod03_ctypes.pyc',
+   'PYMODULE'),
+  ('pyimod04_pywin32',
+   'D:\\PROJECTS 2025\\BELSONICA\\Sequencial _data_software v007 '
+   'FINAL\\Sequencial _data_software v007 FINAL\\build\\API Management '
+   'System\\localpycs\\pyimod04_pywin32.pyc',
+   'PYMODULE'),
+  ('pyiboot01_bootstrap',
+   'C:\\Users\\ATPL\\AppData\\Roaming\\Python\\Python313-32\\site-packages\\PyInstaller\\loader\\pyiboot01_bootstrap.py',
+   'PYSOURCE'),
+  ('pyi_rth_pyqt5',
+   'C:\\Users\\ATPL\\AppData\\Roaming\\Python\\Python313-32\\site-packages\\PyInstaller\\hooks\\rthooks\\pyi_rth_pyqt5.py',
+   'PYSOURCE'),
+  ('pyi_rth_pkgutil',
+   'C:\\Users\\ATPL\\AppData\\Roaming\\Python\\Python313-32\\site-packages\\PyInstaller\\hooks\\rthooks\\pyi_rth_pkgutil.py',
+   'PYSOURCE'),
+  ('pyi_rth_inspect',
+   'C:\\Users\\ATPL\\AppData\\Roaming\\Python\\Python313-32\\site-packages\\PyInstaller\\hooks\\rthooks\\pyi_rth_inspect.py',
+   'PYSOURCE'),
+  ('pyi_rth_setuptools',
+   'C:\\Users\\ATPL\\AppData\\Roaming\\Python\\Python313-32\\site-packages\\PyInstaller\\hooks\\rthooks\\pyi_rth_setuptools.py',
+   'PYSOURCE'),
+  ('pyi_rth_multiprocessing',
+   'C:\\Users\\ATPL\\AppData\\Roaming\\Python\\Python313-32\\site-packages\\PyInstaller\\hooks\\rthooks\\pyi_rth_multiprocessing.py',
+   'PYSOURCE'),
+  ('main',
+   'D:\\PROJECTS 2025\\BELSONICA\\Sequencial _data_software v007 '
+   'FINAL\\Sequencial _data_software v007 FINAL\\main.py',
+   'PYSOURCE')],
+ 'python313.dll',
+ True,
+ False,
+ False,
+ [],
+ None,
+ None,
+ None)

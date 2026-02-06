@@ -3,7 +3,8 @@ import logging
 from PyQt5.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, 
     QTabWidget, QLabel, QPushButton, QStatusBar,
-    QMessageBox, QToolBar, QAction, QMenu, QSplashScreen
+    QMessageBox, QToolBar, QAction, QMenu, QSplashScreen,
+    QTabBar
 )
 from PyQt5.QtGui import QIcon, QPixmap, QFont, QColor
 from PyQt5.QtCore import Qt, QSize, QTimer, pyqtSignal
@@ -12,11 +13,22 @@ from ui.dashboard_widget import DashboardWidget
 from ui.terminal_data_widget import TerminalDataWidget
 from ui.buffer_management_widget import BufferManagementWidget
 from ui.settings_widget import SettingsWidget
+from ui.log_screen_widget import LogScreenWidget
+from ui.api_monitoring_widget import APIMonitoringWidget
 from ui.styles import load_stylesheet, ICON_COLOR, PRIMARY_COLOR
 
 from api_manager import APIManager
 from database_manager import DatabaseManager
+from email_notification_service import EmailNotificationService
 from utils.constants import APP_NAME, VERSION
+
+
+
+class CustomTabBar(QTabBar):
+    def tabSizeHint(self, index):
+        size = super().tabSizeHint(index)
+        size.setWidth(200)  # Set a fixed width
+        return size
 
 
 class MainWindow(QMainWindow):
@@ -31,6 +43,9 @@ class MainWindow(QMainWindow):
         # Initialize managers
         self.db_manager = DatabaseManager(self.logger)
         self.api_manager = APIManager(self.db_manager, self.logger)
+        self.email_service = EmailNotificationService(self.db_manager, self.api_manager, self.logger)
+
+        self.email_service.start()
         
         # Set up UI
         self.setup_ui()
@@ -64,19 +79,25 @@ class MainWindow(QMainWindow):
         
         # Create tab widget
         self.tab_widget = QTabWidget()
-        self.tab_widget.setDocumentMode(True)
+        self.tab_widget.setDocumentMode(False)
         self.tab_widget.setTabPosition(QTabWidget.North)
         self.tab_widget.setMovable(True)
+        self.tab_widget.setUsesScrollButtons(True)
+        self.tab_widget.setTabBar(CustomTabBar())
         
         # Add tabs
         self.dashboard_widget = DashboardWidget(self.api_manager, self.db_manager, self.logger)
         self.terminal_data_widget = TerminalDataWidget(self.db_manager, self.logger)
         self.buffer_management_widget = BufferManagementWidget(self.api_manager, self.logger)
         self.settings_widget = SettingsWidget(self.api_manager, self.db_manager, self.logger)
+        self.log_screen_widget = LogScreenWidget(self.logger)
+        self.api_monitoring_widget = APIMonitoringWidget(self.api_manager, self.logger)
         
         self.tab_widget.addTab(self.dashboard_widget, "Dashboard")
         self.tab_widget.addTab(self.terminal_data_widget, "Terminal Data")
         self.tab_widget.addTab(self.buffer_management_widget, "Buffer Management")
+        self.tab_widget.addTab(self.api_monitoring_widget, "API Monitoring")
+        self.tab_widget.addTab(self.log_screen_widget, "Logs")
         self.tab_widget.addTab(self.settings_widget, "Settings")
         
         main_layout.addWidget(self.tab_widget)
@@ -230,23 +251,68 @@ class MainWindow(QMainWindow):
         <h4>Buffer Management</h4>
         <p>Manage buffered data files and retry processing failed entries.</p>
         
+        <h4>API Monitoring</h4>
+        <p>Monitor API status, performance metrics, and recent API calls.</p>
+        
+        <h4>Logs</h4>
+        <p>View application logs in real-time with filtering capabilities.</p>
+        
         <h4>Settings</h4>
         <p>Configure application settings and connection parameters.</p>
         """
         
         QMessageBox.information(self, "Help", help_text)
     
+    def cleanup(self):
+        """Clean up resources before closing"""
+        if self.api_monitoring_widget:
+            self.api_monitoring_widget.cleanup()
+        if self.api_manager:
+            self.api_manager.stop_api_calling()
+        if hasattr(self, "email_service") and self.email_service:
+            try:
+                self.email_service.stop()
+            except Exception as e:
+                self.logger.error(f"Error stopping EmailNotificationService: {e}")
+                       
     def closeEvent(self, event):
         """Handle window close event"""
-        reply = QMessageBox.question(
-            self, "Exit Confirmation",
-            "Are you sure you want to exit?",
-            QMessageBox.Yes | QMessageBox.No,
-            QMessageBox.No
-        )
-        
-        if reply == QMessageBox.Yes:
-            self.logger.info("Application closing")
-            event.accept()
-        else:
-            event.ignore()
+        self.cleanup()
+        super().closeEvent(event)
+
+    def update_status_cards(self):
+        """Update status cards with current metrics"""
+        try:
+            if not self.api_manager:
+                return
+                
+            # Get buffer stats
+            buffer_stats = self.api_manager.get_buffer_stats()
+            
+            # Update buffer card
+            self.buffer_size_label.setText(f"Buffer Size: {buffer_stats['total_files']}")
+            if buffer_stats['api_paused']:
+                self.buffer_status_label.setText("Status: Paused")
+                self.buffer_status_label.setStyleSheet("color: orange")
+            else:
+                self.buffer_status_label.setText("Status: Active")
+                self.buffer_status_label.setStyleSheet("color: green")
+                
+            # Update API status
+            if self.api_manager.is_authenticated:
+                self.api_status_label.setText("API Status: Connected")
+                self.api_status_label.setStyleSheet("color: green")
+            else:
+                self.api_status_label.setText("API Status: Disconnected")
+                self.api_status_label.setStyleSheet("color: red")
+                
+            # Update uptime
+            uptime = self.api_manager.get_uptime()
+            self.uptime_label.setText(f"Uptime: {uptime}")
+            
+            # Update last check time
+            last_check = self.api_manager.get_last_check_time()
+            self.last_check_label.setText(f"Last Check: {last_check}")
+            
+        except Exception as e:
+            self.logger.error(f"Error updating status cards: {str(e)}")

@@ -3,6 +3,7 @@ Constants for the API Management System application.
 """
 import os
 from pathlib import Path
+from appdirs import user_data_dir, user_log_dir
 
 # Application information
 APP_NAME = "API Management System"
@@ -13,9 +14,9 @@ AUTHOR = "Bellsonica IT Team"
 
 # Directories
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-LOG_DIR = os.path.join(BASE_DIR, "logs")
-CONFIG_DIR = os.path.join(BASE_DIR, "config")
-DATA_DIR = os.path.join(BASE_DIR, "data")
+LOG_DIR = user_log_dir(APP_NAME, ORGANIZATION)
+CONFIG_DIR = os.path.join(user_data_dir(APP_NAME, ORGANIZATION), "config")
+DATA_DIR = os.path.join(user_data_dir(APP_NAME, ORGANIZATION), "data")
 
 # Ensure directories exist
 Path(LOG_DIR).mkdir(parents=True, exist_ok=True)
@@ -48,7 +49,7 @@ MAX_LOG_LINES = 500     # Maximum number of log lines to display
 LOG_FILE_EXT = ".log"
 CONFIG_FILE_EXT = ".ini"
 DATA_FILE_EXT = ".json"
-BACKUP_FILE_EXT = ".pkl"
+BACKUP_FILE_EXT = ".json"
 
 # Date formats
 DATE_FORMAT = "%Y-%m-%d"

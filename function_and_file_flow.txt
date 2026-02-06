@@ -1,0 +1,88 @@
+# Function Flow Diagram
+
+- **utils/helpers.py**
+  - get_application_path
+  - get_app_data_path
+  - ensure_dir_exists
+  - load_json_file
+  - save_json_file
+  - load_pickle_file
+  - save_pickle_file
+  - get_system_info
+  - format_datetime
+  - format_date
+  - format_time
+  - format_filename
+  - format_file_size
+  - format_elapsed_time
+  - show_error_dialog
+  - show_info_dialog
+  - show_warning_dialog
+  - show_question_dialog
+  - setup_logging
+  - get_temp_directory
+  - clean_temp_files
+  - get_settings
+  - get_setting_value
+  - set_setting_value
+  - reset_settings
+  - export_settings
+  - import_settings
+  - get_exception_info
+
+- **utils/db_operations.py**
+  - __init__
+  - start_monitoring
+  - stop_monitoring
+  - _monitoring_loop
+  - check_connection
+  - get_status
+  - get_system_stats
+
+- **ui/terminal_data_widget.py**
+  - __init__
+  - setup_ui
+  - refresh_data
+  - load_terminal_data
+  - load_rejected_data
+  - update_terminal_table
+  - update_rejected_table
+  - show_terminal_details
+  - on_terminal_search
+  - on_terminal_reset
+  - on_terminal_sort_changed
+  - on_terminal_order_changed
+  - on_terminal_page_size_changed
+  - on_terminal_prev_page
+  - on_terminal_next_page
+  - on_rejected_search
+  - on_rejected_reset
+  - on_rejected_sort_changed
+  - on_rejected_order_changed
+  - on_rejected_page_size_changed
+  - on_rejected_prev_page
+  - on_rejected_next_page
+
+# File Flow Diagram
+
+- **main.py**
+  - Imports `MainWindow` from `ui/main_window.py`
+  - Imports constants from `utils/constants.py`
+
+- **ui/main_window.py**
+  - Imports `DashboardWidget`, `TerminalDataWidget`, `BufferManagementWidget`, `SettingsWidget`
+  - Imports `APIManager` from `api_manager.py`
+  - Imports `DatabaseManager` from `database_manager.py`
+  - Imports styles from `ui/styles.py`
+
+- **utils/db_operations.py**
+  - Imports `pyodbc`
+  - Imports `DB_CONFIG`, `log_message` from `api_core`
+
+- **utils/helpers.py**
+  - Utilizes standard libraries and PyQt5 components
+
+- **database_manager.py**
+  - Uses `pyodbc` for database management
+
+This text file provides a high-level overview of the function and file interactions within the project. 

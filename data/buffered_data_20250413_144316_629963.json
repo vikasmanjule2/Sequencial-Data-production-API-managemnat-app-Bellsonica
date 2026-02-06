@@ -1,0 +1,28 @@
+{
+  "data": [
+    {
+      "ID": "1",
+      "TERM_ID": "VRW001",
+      "PSN": "",
+      "ADD_PSN": "",
+      "VIN_NO": "",
+      "MODEL": "",
+      "MODEL_DESC": "",
+      "COLOR_CODE": "",
+      "MSGN_CMNTS1": "FRONT UNDER BODY",
+      "VAL1": "",
+      "MSGN_CMNTS2": "MAIN BODY",
+      "VAL2": "",
+      "MSGN_CMNTS3": "",
+      "VAL3": "",
+      "MSGN_CMNTS4": "",
+      "VAL4": "",
+      "OK_NG": "NG: EMPTY DATA ERROR"
+    }
+  ],
+  "metadata": {
+    "psn": "",
+    "timestamp": "2025-04-13 14:43:16",
+    "retry_count": 0
+  }
+}

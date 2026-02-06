@@ -92,7 +92,7 @@ class BufferManagementWidget(QWidget):
         self.buffer_progress = QProgressBar()
         self.buffer_progress.setRange(0, 100)
         self.buffer_progress.setValue(0)
-        self.buffer_progress.setFormat("%v% (%p file(s))")
+        self.buffer_progress.setFormat("%v%% (%p file(s))")
         self.buffer_progress.setTextVisible(True)
         
         buffer_frame_layout.addWidget(buffer_label)
@@ -109,8 +109,26 @@ class BufferManagementWidget(QWidget):
         self.api_status_label = QLabel("Unknown")
         self.api_status_label.setStyleSheet("font-size: 14px; font-weight: bold; color: gray;")
         
+        # API call interval input
+        interval_label = QLabel("API Call Interval (s):")
+        self.api_call_interval_input = QSpinBox()
+        self.api_call_interval_input.setRange(1, 60)
+        self.api_call_interval_input.setValue(self.api_manager.API_CALL_INTERVAL)  # Use class constant
+        self.api_call_interval_input.valueChanged.connect(self.update_api_call_interval)
+        
+        # Buffer process delay input
+        buffer_delay_label = QLabel("Buffer Process Delay (s):")
+        self.buffer_process_delay_input = QSpinBox()
+        self.buffer_process_delay_input.setRange(1, 60)
+        self.buffer_process_delay_input.setValue(self.api_manager.BUFFER_PROCESS_DELAY)
+        self.buffer_process_delay_input.valueChanged.connect(self.update_buffer_process_delay)
+        
         api_frame_layout.addWidget(api_label)
         api_frame_layout.addWidget(self.api_status_label)
+        api_frame_layout.addWidget(interval_label)
+        api_frame_layout.addWidget(self.api_call_interval_input)
+        api_frame_layout.addWidget(buffer_delay_label)
+        api_frame_layout.addWidget(self.buffer_process_delay_input)
         
         # Controls
         controls_frame = QFrame()
@@ -250,34 +268,28 @@ class BufferManagementWidget(QWidget):
     
     @pyqtSlot()
     def refresh_data(self):
-        """Refresh buffer data"""
+        """Refresh the buffer data and update UI"""
         try:
             # Get buffer stats
             buffer_stats = self.api_manager.get_buffer_stats()
             
-            # Update progress bar
-            self.buffer_progress.setValue(buffer_stats['buffer_usage_percent'])
-            self.buffer_progress.setFormat(
-                f"{buffer_stats['buffer_usage_percent']:.1f}% ({buffer_stats['total_files']} file(s))"
-            )
-            
-            # Set color based on usage
-            if buffer_stats['buffer_usage_percent'] >= 80:
-                self.buffer_progress.setStyleSheet(f"QProgressBar::chunk {{ background-color: {DANGER_COLOR}; }}")
-            elif buffer_stats['buffer_usage_percent'] >= 50:
-                self.buffer_progress.setStyleSheet(f"QProgressBar::chunk {{ background-color: {WARNING_COLOR}; }}")
-            else:
-                self.buffer_progress.setStyleSheet(f"QProgressBar::chunk {{ background-color: {SUCCESS_COLOR}; }}")
+            # Update buffer progress
+            self.buffer_progress.setValue(int(buffer_stats['buffer_usage_percent']))
+            self.buffer_progress.setFormat("%v%% (%p file(s))")
             
             # Update API status
-            if buffer_stats['api_paused']:
-                self.api_status_label.setText("Paused")
-                self.api_status_label.setStyleSheet("font-size: 14px; font-weight: bold; color: orange;")
-                self.pause_resume_btn.setText("Resume API")
+            if buffer_stats['total_files'] > 0:
+                self.api_status_label.setText(f"Paused (Buffer: {buffer_stats['total_files']} files)")
+                self.api_status_label.setStyleSheet("font-size: 14px; font-weight: bold; color: #dc3545;")
+            elif self.api_manager.api_paused:
+                self.api_status_label.setText("Paused (Manual)")
+                self.api_status_label.setStyleSheet("font-size: 14px; font-weight: bold; color: #dc3545;")
             else:
-                self.api_status_label.setText("Active")
-                self.api_status_label.setStyleSheet("font-size: 14px; font-weight: bold; color: green;")
-                self.pause_resume_btn.setText("Pause API")
+                self.api_status_label.setText("Running")
+                self.api_status_label.setStyleSheet("font-size: 14px; font-weight: bold; color: #28a745;")
+            
+            # Update API call interval input
+            self.api_call_interval_input.setValue(self.api_manager.api_call_interval)
             
             # Get buffer files
             self.buffer_files = self.api_manager.get_buffer_files()
@@ -286,8 +298,8 @@ class BufferManagementWidget(QWidget):
             self.update_buffer_table()
             
         except Exception as e:
-            self.logger.error(f"Error refreshing buffer data: {e}")
-            QMessageBox.critical(self, "Error", f"Failed to refresh buffer data: {str(e)}")
+            self.logger.error(f"Error refreshing data: {e}")
+            QMessageBox.critical(self, "Error", f"Failed to refresh data: {str(e)}")
     
     def update_buffer_table(self):
         """Update the buffer files table"""
@@ -570,3 +582,11 @@ class BufferManagementWidget(QWidget):
         except Exception as e:
             self.logger.error(f"Error viewing file contents: {e}")
             QMessageBox.critical(self, "Error", f"Failed to view file contents: {str(e)}")
+    
+    def update_api_call_interval(self, value):
+        """Update the API call interval when the input changes"""
+        self.api_manager.set_api_call_interval(value)
+    
+    def update_buffer_process_delay(self, value):
+        """Update the buffer process delay when the input changes"""
+        self.api_manager.set_buffer_process_delay(value)

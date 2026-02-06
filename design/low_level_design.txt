@@ -1,0 +1,91 @@
+API Management System Low-Level Design
+=====================================
+
+Component Flow
+--------------
++--------------------------+
+|     MainWindow           |
++--------------------------+
+         /       |       \
+        /        |        \
++-------+-------+ +---------+ +--------+--------+
+| Dashboard | | Terminal | | Buffer  | | PSN   |
+| Widget    | | Data     | | Management| | Conflict|
++-----------+ +----------+ +-----------+ +---------+
+                   |            |           |
+                   |            |           |
++-----------------+ +----------+ +----------+
+| APIManager      | | Database | | File System |
+| - get_auth_token| | Manager  | | Operations  |
+| - buffer_data   | +----------+ +------------+
+| - get_buffer_files|
+| - get_buffer_stats|
++-----------------+
+
+Data Flow Diagram
+----------------
+1. API Layer Flow
+   APIManager
+   ├── get_auth_token() → Authentication
+   ├── buffer_data() → Data Retrieval & Buffering
+   ├── get_buffer_files() → Buffer Management
+   └── get_buffer_stats() → Buffer Statistics
+
+2. Database Layer Flow
+   DatabaseManager
+   ├── get_connection() → Database Connection
+   ├── get_token() → Token Retrieval
+   ├── store_token() → Token Storage
+   ├── get_terminal_data() → Terminal Data
+   ├── get_rejected_data() → Rejected Data
+   └── check_psn_exists() → PSN Conflict Check
+
+3. Buffer Layer Flow
+   BufferManagementWidget
+   ├── process_single_file() → Single File Processing
+   ├── process_selected_files() → Batch Processing
+   ├── process_all_files() → Bulk Processing
+   └── delete_buffer_file() → File Deletion
+
+4. UI Layer Flow
+   MainWindow
+   ├── setup_ui() → UI Initialization
+   ├── create_toolbar() → Toolbar Setup
+   ├── create_status_bar() → Status Bar Setup
+   └── refresh_data() → Data Refresh
+
+Error Handling Flow
+------------------
+1. API Connection
+   ├── Retry Logic (MAX_BUFFER_RETRIES)
+   └── Delay Handling (BUFFER_RETRY_DELAY)
+
+2. Database Operations
+   ├── Connection Retries (MAX_DB_RETRIES)
+   └── Retry Delays (DB_RETRY_DELAY)
+
+3. Buffer Management
+   ├── File Operations
+   └── Conflict Resolution
+
+4. PSN Conflict Handling
+   ├── Conflict Detection
+   └── Resolution Flow
+
+Configuration Flow
+-----------------
+1. Settings Management
+   ├── API Configuration
+   ├── Database Configuration
+   ├── Buffer Settings
+   └── System Preferences
+
+2. File System Operations
+   ├── Buffer Directory Management
+   ├── Backup Buffer Handling
+   └── File Prefix System
+
+3. Data Protection
+   ├── Buffer Size Limits
+   ├── Retry Intervals
+   └── Conflict Resolution

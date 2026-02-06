@@ -1,6 +1,8 @@
 /* Main Application Style Sheet */
 
 /* Global Styles */
+
+
 QWidget {
     font-family: "Segoe UI", Arial, sans-serif;
     font-size: 10pt;
@@ -124,27 +126,113 @@ QTabWidget::pane {
     border-radius: 4px;
 }
 
+QTabBar {
+    qproperty-drawBase: 0;
+    qproperty-expanding: true;
+}
+
 QTabBar::tab {
     background-color: #e9ecef;
     color: #495057;
     border: 1px solid #ddd;
     border-bottom: none;
-    padding: 8px 16px;
+    padding: 12px 45px;
     border-top-left-radius: 4px;
     border-top-right-radius: 4px;
-    min-width: 100px;
+    min-width: 200px;
     margin-right: 3px;
+    text-align: center;
+    font-family: "Segoe UI", Arial, sans-serif;
+    font-size: 10pt;
 }
 
 QTabBar::tab:hover {
-    background-color: #f8f9fa;
+    background-color: rgb(172, 10, 184);
+    color: white;
 }
 
 QTabBar::tab:selected {
-    background-color: white;
+    background-color: #0275d8;
     border-bottom: 1px solid white;
     font-weight: bold;
-    color: #0275d8;
+    padding: 12px 45px;
+    color: white;
+    font-size: 10pt;
+}
+
+QTabBar::tab:selected:hover {
+    background-color: #0056b3;
+    color: white;
+}
+
+/* Inner tab styles */
+QTabWidget#terminalDataTab QTabBar::tab {
+    padding: 12px 45px;
+    min-width: 200px;
+    font-size: 10pt;
+    background-color: #f8f9fa;
+    color: #495057;
+    border: 1px solid #ddd;
+    border-bottom: none;
+    border-top-left-radius: 4px;
+    border-top-right-radius: 4px;
+    margin-right: 3px;
+    text-align: center;
+    font-family: "Segoe UI", Arial, sans-serif;
+}
+
+QTabWidget#terminalDataTab QTabBar::tab:hover {
+    background-color: rgb(172, 10, 184);
+    color: white;
+}
+
+QTabWidget#terminalDataTab QTabBar::tab:selected {
+    background-color: #0275d8;
+    border-bottom: 1px solid white;
+    font-weight: bold;
+    padding: 12px 45px;
+    color: white;
+    font-size: 10pt;
+}
+
+QTabWidget#terminalDataTab QTabBar::tab:selected:hover {
+    background-color: #0056b3;
+    color: white;
+}
+
+/* Settings tab styles */
+QTabWidget#settingsTab QTabBar::tab {
+    padding: 12px 45px;
+    min-width: 200px;
+    font-size: 10pt;
+    background-color: #f8f9fa;
+    color: #495057;
+    border: 1px solid #ddd;
+    border-bottom: none;
+    border-top-left-radius: 4px;
+    border-top-right-radius: 4px;
+    margin-right: 3px;
+    text-align: center;
+    font-family: "Segoe UI", Arial, sans-serif;
+}
+
+QTabWidget#settingsTab QTabBar::tab:hover {
+    background-color: rgb(172, 10, 184);
+    color: white;
+}
+
+QTabWidget#settingsTab QTabBar::tab:selected {
+    background-color: #0275d8;
+    border-bottom: 1px solid white;
+    font-weight: bold;
+    padding: 12px 45px;
+    color: white;
+    font-size: 10pt;
+}
+
+QTabWidget#settingsTab QTabBar::tab:selected:hover {
+    background-color: #0056b3;
+    color: white;
 }
 
 /* Group Box */
@@ -186,33 +274,31 @@ QLineEdit:disabled, QComboBox:disabled {
     color: #6c757d;
 }
 
-/* Table Widget */
+/* Table Styles */
 QTableWidget {
-    border: 1px solid #ddd;
+    border: 1px solid #ced4da;
     border-radius: 4px;
-    background-color: white;
-    alternate-background-color: #f8f9fa;
-    gridline-color: #dee2e6;
-    selection-background-color: #0275d8;
-    selection-color: white;
+    background-color: #ffffff;
+    padding: 15px;
+    margin: 10px;
 }
 
 QTableWidget::item {
-    padding: 5px;
+    padding: 10px;
+    border-bottom: 1px solid #e9ecef;
 }
 
 QTableWidget::item:selected {
-    background-color: #0275d8;
+    background-color: #007bff;
     color: white;
+    padding: 10px;
 }
 
 QHeaderView::section {
-    background-color: #e9ecef;
-    color: #495057;
-    padding: 10px;
+    padding: 8px;
+    background-color: #f8f9fa;
     border: 1px solid #dee2e6;
     font-weight: bold;
-    text-align: center;
 }
 
 /* Scroll Bar */

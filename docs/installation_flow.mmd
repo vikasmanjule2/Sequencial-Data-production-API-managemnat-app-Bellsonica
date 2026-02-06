@@ -1,0 +1,39 @@
+graph TD
+    A[Start Installation] --> B[Download Installer]
+    B --> C[Run Installer]
+    C --> D[Check System Requirements]
+    D -->|Windows 10+| E[Create User Directories]
+    E --> F[Install Application Files]
+    F --> G[Create Shortcuts]
+    G --> H[Setup Environment]
+    H --> I[Complete Installation]
+    I --> J[Launch Application]
+
+    subgraph System Requirements
+    D -->|Minimum| D1[64-bit OS]
+    D -->|Minimum| D2[4GB RAM]
+    D -->|Minimum| D3[2GB Free Space]
+    end
+
+    subgraph User Directories
+    E --> E1[AppData\Roaming\Bellsonica\API Monitor\config]
+    E --> E2[AppData\Roaming\Bellsonica\API Monitor\data]
+    E --> E3[AppData\Local\Bellsonica\API Monitor\logs]
+    end
+
+    subgraph Installation Files
+    F --> F1[Executable]
+    F --> F2[Python Runtime]
+    F --> F3[Dependencies]
+    F --> F4[Resources]
+    end
+
+    subgraph Shortcuts
+    G --> G1[Desktop Shortcut]
+    G --> G2[Start Menu Shortcut]
+    end
+
+    subgraph Environment Setup
+    H --> H1[Configure Environment Variables]
+    H --> H2[Register Application]
+    end

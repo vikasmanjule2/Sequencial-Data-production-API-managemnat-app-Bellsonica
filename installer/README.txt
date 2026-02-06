@@ -42,12 +42,13 @@ The installer will create:
 
 ## Usage
 
-The application provides four main tabs:
+The application provides multiple tabs including:
 
 1. **Dashboard** - Overview of system status and statistics
 2. **Terminal Data** - View and search terminal data records
-3. **Buffer Management** - Manage buffered data files
-4. **Settings** - Configure application settings
+3. **Used Data** - Manage used data records with CRUD operations
+4. **Buffer Management** - Manage buffered data files
+5. **Settings** - Configure application settings
 
 ## Troubleshooting
 

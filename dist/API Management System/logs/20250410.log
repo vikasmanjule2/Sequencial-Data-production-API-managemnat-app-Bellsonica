@@ -1,0 +1,92 @@
+2025-04-10 16:06:28,388 - API Management System - INFO - Starting API Management System v1.0.0
+2025-04-10 16:06:28,731 - API Management System - INFO - Tables verified/updated successfully
+2025-04-10 16:06:29,736 - API Management System - INFO - Refreshing dashboard data
+2025-04-10 16:06:30,353 - API Management System - ERROR - Error refreshing buffer data: setValue(self, value: int): argument 1 has unexpected type 'float'
+2025-04-10 16:06:41,916 - API Management System - ERROR - Error refreshing buffer data: setValue(self, value: int): argument 1 has unexpected type 'float'
+2025-04-10 16:55:55,867 - API Management System - INFO - Starting API Management System v1.0.0
+2025-04-10 16:55:56,177 - API Management System - INFO - Tables verified/updated successfully
+2025-04-10 16:55:57,279 - API Management System - INFO - Refreshing dashboard data
+2025-04-10 16:55:57,872 - API Management System - ERROR - Error refreshing buffer data: setValue(self, value: int): argument 1 has unexpected type 'float'
+2025-04-10 16:56:05,465 - API Management System - INFO - Application closing
+2025-04-10 17:12:26,539 - API Management System - INFO - Starting API Management System v1.0.0
+2025-04-10 17:12:27,054 - API Management System - INFO - Tables verified/updated successfully
+2025-04-10 17:12:28,081 - API Management System - INFO - Refreshing dashboard data
+2025-04-10 17:12:58,072 - API Management System - INFO - Refreshing dashboard data
+2025-04-10 17:13:07,147 - API Management System - INFO - API paused state set to: True
+2025-04-10 17:13:09,141 - API Management System - INFO - API paused state set to: False
+2025-04-10 17:13:28,076 - API Management System - INFO - Refreshing dashboard data
+2025-04-10 17:13:39,860 - API Management System - INFO - Refreshing dashboard data
+2025-04-10 17:13:45,881 - API Management System - INFO - Refreshing dashboard data
+2025-04-10 17:13:47,791 - API Management System - INFO - Refreshing dashboard data
+2025-04-10 17:13:58,072 - API Management System - INFO - Refreshing dashboard data
+2025-04-10 17:14:28,077 - API Management System - INFO - Refreshing dashboard data
+2025-04-10 17:14:41,207 - API Management System - INFO - Settings saved successfully
+2025-04-10 17:14:58,072 - API Management System - INFO - Refreshing dashboard data
+2025-04-10 17:15:28,078 - API Management System - INFO - Refreshing dashboard data
+2025-04-10 17:15:36,467 - API Management System - INFO - Refreshing dashboard data
+2025-04-10 17:15:58,073 - API Management System - INFO - Refreshing dashboard data
+2025-04-10 17:16:18,163 - API Management System - INFO - Application closing
+2025-04-10 17:44:38,549 - API Management System - INFO - Starting API Management System v1.0.0
+2025-04-10 17:44:39,001 - API Management System - INFO - Tables verified/updated successfully
+2025-04-10 17:44:39,888 - API Management System - INFO - Refreshing dashboard data
+2025-04-10 17:45:09,892 - API Management System - INFO - Refreshing dashboard data
+2025-04-10 17:45:39,893 - API Management System - INFO - Refreshing dashboard data
+2025-04-10 17:46:09,890 - API Management System - INFO - Refreshing dashboard data
+2025-04-10 17:46:37,560 - API Management System - INFO - API paused state set to: True
+2025-04-10 17:46:39,891 - API Management System - INFO - Refreshing dashboard data
+2025-04-10 17:46:40,342 - API Management System - INFO - API paused state set to: False
+2025-04-10 17:47:09,900 - API Management System - INFO - Refreshing dashboard data
+2025-04-10 17:47:39,892 - API Management System - INFO - Refreshing dashboard data
+2025-04-10 17:48:09,897 - API Management System - INFO - Refreshing dashboard data
+2025-04-10 17:48:39,900 - API Management System - INFO - Refreshing dashboard data
+2025-04-10 17:49:09,903 - API Management System - INFO - Refreshing dashboard data
+2025-04-10 17:49:34,800 - API Management System - INFO - Refreshing dashboard data
+2025-04-10 17:49:36,135 - API Management System - INFO - Refreshing dashboard data
+2025-04-10 17:49:39,900 - API Management System - INFO - Refreshing dashboard data
+2025-04-10 17:50:08,854 - API Management System - INFO - Settings saved successfully
+2025-04-10 17:50:09,892 - API Management System - INFO - Refreshing dashboard data
+2025-04-10 17:50:39,895 - API Management System - INFO - Refreshing dashboard data
+2025-04-10 17:51:09,896 - API Management System - INFO - Refreshing dashboard data
+2025-04-10 17:51:39,889 - API Management System - INFO - Refreshing dashboard data
+2025-04-10 17:52:03,706 - API Management System - INFO - Refreshing dashboard data
+2025-04-10 17:52:09,898 - API Management System - INFO - Refreshing dashboard data
+2025-04-10 17:52:13,472 - API Management System - INFO - Application closing
+2025-04-10 17:52:19,564 - API Management System - INFO - Starting API Management System v1.0.0
+2025-04-10 17:52:20,056 - API Management System - INFO - Tables verified/updated successfully
+2025-04-10 17:52:21,116 - API Management System - INFO - Refreshing dashboard data
+2025-04-10 17:52:51,119 - API Management System - INFO - Refreshing dashboard data
+2025-04-10 17:52:51,453 - API Management System - INFO - Processed buffer file: api_data_buffer\buffered_data_20250405_213752_685631.json
+2025-04-10 17:52:51,523 - API Management System - INFO - 2025-04-10 17:52:51 - Success: Successfully processed and removed buffered_data_20250405_213752_685631.json - File: api_data_buffer\buffered_data_20250405_213752_685631.json
+2025-04-10 17:53:21,107 - API Management System - INFO - Refreshing dashboard data
+2025-04-10 17:53:51,122 - API Management System - INFO - Refreshing dashboard data
+2025-04-10 17:54:21,109 - API Management System - INFO - Refreshing dashboard data
+2025-04-10 17:54:51,118 - API Management System - INFO - Refreshing dashboard data
+2025-04-10 17:55:21,114 - API Management System - INFO - Refreshing dashboard data
+2025-04-10 17:55:51,122 - API Management System - INFO - Refreshing dashboard data
+2025-04-10 17:56:21,118 - API Management System - INFO - Refreshing dashboard data
+2025-04-10 17:56:51,108 - API Management System - INFO - Refreshing dashboard data
+2025-04-10 17:57:21,122 - API Management System - INFO - Refreshing dashboard data
+2025-04-10 17:57:51,111 - API Management System - INFO - Refreshing dashboard data
+2025-04-10 17:58:21,111 - API Management System - INFO - Refreshing dashboard data
+2025-04-10 17:58:51,115 - API Management System - INFO - Refreshing dashboard data
+2025-04-10 17:59:21,112 - API Management System - INFO - Refreshing dashboard data
+2025-04-10 17:59:51,108 - API Management System - INFO - Refreshing dashboard data
+2025-04-10 18:00:21,107 - API Management System - INFO - Refreshing dashboard data
+2025-04-10 18:00:51,114 - API Management System - INFO - Refreshing dashboard data
+2025-04-10 18:01:21,109 - API Management System - INFO - Refreshing dashboard data
+2025-04-10 18:01:51,109 - API Management System - INFO - Refreshing dashboard data
+2025-04-10 18:02:21,121 - API Management System - INFO - Refreshing dashboard data
+2025-04-10 18:02:51,119 - API Management System - INFO - Refreshing dashboard data
+2025-04-10 18:03:21,107 - API Management System - INFO - Refreshing dashboard data
+2025-04-10 18:03:51,115 - API Management System - INFO - Refreshing dashboard data
+2025-04-10 18:03:52,949 - API Management System - INFO - API paused state set to: True
+2025-04-10 18:03:58,574 - API Management System - INFO - Refreshing dashboard data
+2025-04-10 18:04:21,116 - API Management System - INFO - Refreshing dashboard data
+2025-04-10 18:04:51,111 - API Management System - INFO - Refreshing dashboard data
+2025-04-10 18:05:21,113 - API Management System - INFO - Refreshing dashboard data
+2025-04-10 18:05:51,110 - API Management System - INFO - Refreshing dashboard data
+2025-04-10 18:06:21,113 - API Management System - INFO - Refreshing dashboard data
+2025-04-10 18:06:51,117 - API Management System - INFO - Refreshing dashboard data
+2025-04-10 18:07:21,111 - API Management System - INFO - Refreshing dashboard data
+2025-04-10 18:07:30,746 - API Management System - INFO - API paused state set to: False
+2025-04-10 18:07:51,117 - API Management System - INFO - Refreshing dashboard data

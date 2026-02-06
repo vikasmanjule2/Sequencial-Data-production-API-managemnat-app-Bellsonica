@@ -1,0 +1,37 @@
+2025-04-13 13:36:23,801 - INFO - API Response: {
+  "Status": "1",
+  "Message": "Data Fetched Successfully",
+  "Data": [
+    {
+      "ID": "1",
+      "TERM_ID": "VRW001",
+      "PSN": "",
+      "ADD_PSN": "",
+      "VIN_NO": "",
+      "MODEL": "",
+      "MODEL_DESC": "",
+      "COLOR_CODE": "",
+      "MSGN_CMNTS1": "FRONT UNDER BODY",
+      "VAL1": "",
+      "MSGN_CMNTS2": "MAIN BODY",
+      "VAL2": "",
+      "MSGN_CMNTS3": "",
+      "VAL3": "",
+      "MSGN_CMNTS4": "",
+      "VAL4": "",
+      "OK_NG": "NG: EMPTY DATA ERROR"
+    }
+  ]
+}
+2025-04-13 13:36:23,803 - INFO - Successfully fetched 1 records
+2025-04-13 13:36:23,805 - ERROR - Error storing record: ('42000', "[42000] [Microsoft][ODBC Driver 17 for SQL Server][SQL Server]Incorrect syntax near '-'. (102) (SQLExecDirectW); [42000] [Microsoft][ODBC Driver 17 for SQL Server][SQL Server]Statement(s) could not be prepared. (8180)")
+2025-04-13 13:36:23,808 - ERROR - Primary buffer attempt failed: 0
+2025-04-13 13:36:23,810 - ERROR - Backup buffer attempt failed: 0
+2025-04-13 13:36:23,812 - CRITICAL - CRITICAL: Unable to buffer data. Printing data to log as last resort.
+2025-04-13 13:36:23,813 - ERROR - Error storing data in database: 0
+2025-04-13 13:36:23,814 - INFO - Data successfully inserted into SQL
+2025-04-13 13:36:30,664 - ERROR - Error reading backup buffer file D:\Bellsonica_BY_VIKAS\important\new\ModernDataTracker (2)\ModernDataTracker\api_data_backup_buffer\buffered_data_20250413_133623_810559.json: Expecting value: line 1 column 1 (char 0)
+2025-04-13 13:36:40,228 - INFO - Refreshing dashboard data
+2025-04-13 13:36:40,649 - ERROR - Error reading backup buffer file D:\Bellsonica_BY_VIKAS\important\new\ModernDataTracker (2)\ModernDataTracker\api_data_backup_buffer\buffered_data_20250413_133623_810559.json: Expecting value: line 1 column 1 (char 0)
+2025-04-13 13:36:50,658 - ERROR - Error reading backup buffer file D:\Bellsonica_BY_VIKAS\important\new\ModernDataTracker (2)\ModernDataTracker\api_data_backup_buffer\buffered_data_20250413_133623_810559.json: Expecting value: line 1 column 1 (char 0)
+2025-04-13 13:37:00,663 - ERROR - Error reading backup buffer file D:\Bellsonica_BY_VIKAS\important\new\ModernDataTracker (2)\ModernDataTracker\api_data_backup_buffer\buffered_data_20250413_133623_810559.json: Expecting value: line 1 column 1 (char 0)

@@ -1,0 +1,24 @@
+{
+    "Status": "1",
+    "Message": "Data Fetched Successfully",
+    "Data": [
+        {
+            "TERM_ID": "VRW001",
+            "PSN": "123460",
+            "ADD_PSN": "",
+            "VIN_NO": "MH1234567890123460",
+            "MODEL": "Venue",
+            "MODEL_DESC": "Venue SX",
+            "COLOR_CODE": "W2",
+            "MSGN_CMNTS1": "",
+            "VAL1": "",
+            "MSGN_CMNTS2": "",
+            "VAL2": "",
+            "MSGN_CMNTS3": "",
+            "VAL3": "",
+            "MSGN_CMNTS4": "",
+            "VAL4": "",
+            "OK_NG": "OK"
+        }
+    ]
+}

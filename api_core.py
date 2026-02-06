@@ -13,7 +13,7 @@ import threading
 import queue
 
 # API Configuration
-BASE_URL = "https://swift.maruti.co.in/VSMAPI/api/Services/"
+BASE_URL = "https://swift.maruti.co.in/VSMAPI/api/Sessrvices/"
 API_KEY = "9B3150E8-C35C-4BCE-BD0C-4D478E274827"
 USER_ID = "VSMA362"
 PASSWORD = "A362#VSM123"
@@ -22,7 +22,7 @@ TERM_IDS = "VRW001"
 
 # Database Configuration
 DB_CONFIG = {
-    "server": "VIKPC",
+    "server": "BPL-SQCSR-002\\SQLEXPRESS",
     "database": "Bellsonica",
     "username": "sa",
     "password": "sql_123",
@@ -33,14 +33,14 @@ DB_CONFIG = {
 BUFFER_DIR = "api_data_buffer"
 BACKUP_BUFFER_DIR = "api_data_backup_buffer"
 BUFFER_FILE_PREFIX = "buffered_data_"
-BUFFER_RETRY_INTERVAL = 300  # 5 minutes
+BUFFER_RETRY_INTERVAL = 1  # 1 second
 MAX_BUFFER_RETRIES = 5
 BUFFER_RETRY_DELAY = 2  # seconds
 MAX_DB_RETRIES = 3
 DB_RETRY_DELAY = 1  # second
 REJECTED_TABLE_MAX_ROWS = 200  # Maximum rows to keep in rejected table
 MAX_BUFFER_SIZE = 100  # Hard limit for pausing API
-BUFFER_CHECK_INTERVAL = 10  # Seconds between checks 
+BUFFER_CHECK_INTERVAL = 1  # 1 second between checks 
 API_PAUSED = False  # Initialize at module level
 MIN_BUFFER_CLEARANCE = 0  # Must reach 0 before resuming
 
@@ -48,6 +48,58 @@ MIN_BUFFER_CLEARANCE = 0  # Must reach 0 before resuming
 TOKEN = None
 status_callback = None
 logs_queue = queue.Queue()
+
+class DatabaseManager:
+    def __init__(self):
+        self.conn = None
+        self.cursor = None
+
+    def connect(self):
+        try:
+            self.conn = pyodbc.connect(
+                f"DRIVER={DB_CONFIG['driver']};"
+                f"SERVER={DB_CONFIG['server']};"
+                f"DATABASE={DB_CONFIG['database']};"
+                f"UID={DB_CONFIG['username']};"
+                f"PWD={DB_CONFIG['password']}"
+            )
+            self.cursor = self.conn.cursor()
+            return True
+        except Exception as e:
+            log_message(f"Error connecting to database: {e}", "ERROR")
+            return False
+
+    def store_in_db(self, key_name, encrypted_value=None, token=None):
+        """Stores data in the database with backward compatibility."""
+        try:
+            if not self.cursor:
+                if not self.connect():
+                    return False
+
+            # First try with the new columns
+            try:
+                self.cursor.execute("""
+                    INSERT INTO encryption_data (key_name, encrypted_value, token)
+                    VALUES (?, ?, ?)
+                """, (key_name, encrypted_value, token))
+            except pyodbc.Error:
+                # If that fails, try with the old column name
+                self.cursor.execute("""
+                    INSERT INTO encryption_data (key_name, encrypted_value, token)
+                    VALUES (?, ?, ?)
+                """, (key_name, encrypted_value, token))
+            
+            self.conn.commit()
+            return True
+        except Exception as e:
+            log_message(f"Error storing in database: {e}", "ERROR")
+            return False
+
+    def close(self):
+        if self.cursor:
+            self.cursor.close()
+        if self.conn:
+            self.conn.close()
 
 def register_status_callback(callback_func):
     """Register a callback function to receive status updates"""
@@ -96,7 +148,6 @@ def buffer_data_with_retry(data, retries=MAX_BUFFER_RETRIES):
     # Try primary buffer first
     if ensure_directory(BUFFER_DIR):
         try:
-            temp_path = None
             # Write to temp file first to ensure complete write
             with tempfile.NamedTemporaryFile(
                 mode='w',
@@ -107,12 +158,9 @@ def buffer_data_with_retry(data, retries=MAX_BUFFER_RETRIES):
             ) as temp_file:
                 temp_path = temp_file.name
                 json.dump({
-                    'data': data,
-                    'metadata': {
-                        'psn': data[0]['PSN'],
-                        'timestamp': current_time,
-                        'retry_count': 0
-                    }
+                    "Status": "1",
+                    "Message": "Data Fetched Successfully",
+                    "Data": data
                 }, temp_file, indent=2)
             
             # Rename to final filename
@@ -124,16 +172,15 @@ def buffer_data_with_retry(data, retries=MAX_BUFFER_RETRIES):
             
             # Update buffer status via callback
             if status_callback:
-                buffer_count = len(list(Path(BUFFER_DIR).glob(f"{BUFFER_FILE_PREFIX}*")))
-                status_callback({"type": "buffer_update", "data": {
-                    "count": buffer_count, 
-                    "max": MAX_BUFFER_SIZE,
-                    "newest_file": os.path.basename(final_filename)
+                status_callback({"type": "buffer_status", "data": {
+                    "status": "success",
+                    "file": final_filename,
+                    "count": len(data)
                 }})
                 
             return True
         except Exception as e:
-            log_message(f"Primary buffer attempt failed: {e}", "ERROR")
+            log_message(f"Primary buffer attempt failed IN ENSURE: {e}", "ERROR")
             if temp_path and os.path.exists(temp_path):
                 try:
                     os.remove(temp_path)
@@ -145,15 +192,12 @@ def buffer_data_with_retry(data, retries=MAX_BUFFER_RETRIES):
         try:
             # Use pickle as alternative serialization in backup
             timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-            backup_filename = f"{BACKUP_BUFFER_DIR}/{BUFFER_FILE_PREFIX}{timestamp}.pkl"
-            with open(backup_filename, 'wb') as f:
-                pickle.dump({
-                    'data': data,
-                    'metadata': {
-                        'psn': data[0]['PSN'],
-                        'timestamp': current_time,
-                        'retry_count': 0
-                    }
+            backup_filename = f"{BACKUP_BUFFER_DIR}/{BUFFER_FILE_PREFIX}{timestamp}.json"
+            with open(backup_filename, 'w') as f:
+                json.dump({
+                    "Status": "1",
+                    "Message": "Data Fetched Successfully",
+                    "Data": data
                 }, f)
             log_message(f"Data saved to backup buffer: {backup_filename}")
             return True
@@ -169,18 +213,10 @@ def buffer_data_with_retry(data, retries=MAX_BUFFER_RETRIES):
 
 def check_and_update_tables():
     """Check if tables exist and have the correct columns, update if needed."""
+    db_manager = DatabaseManager()
     try:
-        conn = pyodbc.connect(
-            f"DRIVER={DB_CONFIG['driver']};"
-            f"SERVER={DB_CONFIG['server']};"
-            f"DATABASE={DB_CONFIG['database']};"
-            f"UID={DB_CONFIG['username']};"
-            f"PWD={DB_CONFIG['password']}"
-        )
-        cursor = conn.cursor()
-
         # Check and update encryption_data table
-        cursor.execute("""
+        db_manager.cursor.execute("""
             IF EXISTS (SELECT * FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME = 'encryption_data')
             BEGIN
                 -- Check if columns exist
@@ -208,9 +244,9 @@ def check_and_update_tables():
                 )
             END
         """)
-
+        
         # Check and update terminal_data table
-        cursor.execute("""
+        db_manager.cursor.execute("""
             IF EXISTS (SELECT * FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME = 'terminal_data')
             BEGIN
                 -- Check if columns exist
@@ -253,7 +289,7 @@ def check_and_update_tables():
         """)
 
         # Check and create rejected_data table if not exists
-        cursor.execute("""
+        db_manager.cursor.execute("""
             IF NOT EXISTS (SELECT * FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME = 'rejected_data')
             BEGIN
                 CREATE TABLE rejected_data (
@@ -283,9 +319,8 @@ def check_and_update_tables():
             END
         """)
 
-        conn.commit()
-        cursor.close()
-        conn.close()
+        db_manager.conn.commit()
+        db_manager.close()
         log_message("Tables verified/updated successfully")
         
         # Update status via callback
@@ -299,146 +334,26 @@ def check_and_update_tables():
             status_callback({"type": "db_status", "data": {"status": "error", "message": str(e)}})
         return False
 
-def get_from_db(key_name):
-    """Retrieves an encrypted value or token from the database with backward compatibility."""
-    try:
-        conn = pyodbc.connect(
-            f"DRIVER={DB_CONFIG['driver']};"
-            f"SERVER={DB_CONFIG['server']};"
-            f"DATABASE={DB_CONFIG['database']};"
-            f"UID={DB_CONFIG['username']};"
-            f"PWD={DB_CONFIG['password']}"
-        )
-        cursor = conn.cursor()
-        
-        # First try with the new columns
-        try:
-            cursor.execute("""
-                SELECT encrypted_value, token 
-                FROM encryption_data 
-                WHERE key_name = ? 
-                ORDER BY COALESCE(created_at, timestamp) DESC
-            """, (key_name,))
-        except pyodbc.Error:
-            # If that fails, try with the old column name
-            cursor.execute("""
-                SELECT encrypted_value, token 
-                FROM encryption_data 
-                WHERE key_name = ? 
-                ORDER BY timestamp DESC
-            """, (key_name,))
-            
-        row = cursor.fetchone()
-        cursor.close()
-        conn.close()
-
-        if row:
-            return row[0] if key_name != "TOKEN" else row[1]
-        else:
-            return None
-    except Exception as e:
-        log_message(f"Error retrieving from database: {e}", "ERROR")
-        raise
-
-def store_in_db(key_name, encrypted_value=None, token=None):
-    """Stores data in the database with backward compatibility."""
-    try:
-        conn = pyodbc.connect(
-            f"DRIVER={DB_CONFIG['driver']};"
-            f"SERVER={DB_CONFIG['server']};"
-            f"DATABASE={DB_CONFIG['database']};"
-            f"UID={DB_CONFIG['username']};"
-            f"PWD={DB_CONFIG['password']}"
-        )
-        cursor = conn.cursor()
-
-        # First try with the new columns
-        try:
-            if token:
-                cursor.execute("""
-                    INSERT INTO encryption_data (key_name, encrypted_value, token, created_at, updated_at)
-                    VALUES (?, ?, ?, GETDATE(), GETDATE())
-                """, (key_name, "", token))
-            else:
-                cursor.execute("""
-                    INSERT INTO encryption_data (key_name, encrypted_value, created_at, updated_at)
-                    VALUES (?, ?, GETDATE(), GETDATE())
-                """, (key_name, encrypted_value))
-        except pyodbc.Error:
-            # If that fails, try with the old column name/format
-            if token:
-                cursor.execute("""
-                    INSERT INTO encryption_data (key_name, encrypted_value, token, timestamp)
-                    VALUES (?, ?, ?, GETDATE())
-                """, (key_name, "", token))
-            else:
-                cursor.execute("""
-                    INSERT INTO encryption_data (key_name, encrypted_value, timestamp)
-                    VALUES (?, ?, GETDATE())
-                """, (key_name, encrypted_value))
-
-        conn.commit()
-        cursor.close()
-        conn.close()
-        log_message(f"Successfully stored {key_name} in database")
-        return True
-    except Exception as e:
-        log_message(f"Error storing in database: {e}", "ERROR")
-        return False
-
-def get_login_token():
-    """Gets a login token for API access."""
-    global TOKEN
-    
-    # Try to load from database first
-    TOKEN = get_from_db("TOKEN")
-    if TOKEN:
-        log_message("Retrieved token from database")
-        return TOKEN
-    
-    try:
-        url = f"{BASE_URL}LoginByEmployeeCode"
-        data = {
-            "EmployeeCode": USER_ID,
-            "Password": PASSWORD,
-            "VendorAPISecurity": API_KEY
-        }
-        headers = {"Content-Type": "application/json"}
-        
-        log_message(f"Requesting new login token from {url}")
-        response = requests.post(url, json=data, headers=headers)
-        
-        if response.status_code == 200:
-            response_data = response.json()
-            TOKEN = response_data.get("Token")
-            log_message("Retrieved new token from API")
-            # Store the token
-            store_in_db("TOKEN", token=TOKEN)
-            return TOKEN
-        else:
-            log_message(f"Failed to get token: HTTP {response.status_code}", "ERROR")
-            return None
-    except Exception as e:
-        log_message(f"Exception during login: {e}", "ERROR")
-        return None
-
 def get_terminal_data():
     """Gets terminal data from the API."""
-    token = get_login_token()
-    if not token:
+    # Create APIManager instance to handle token management
+    api_manager = APIManager()
+    
+    # Get token from APIManager
+    if not api_manager.token:
         log_message("No valid token. Cannot get terminal data.", "ERROR")
         return None
     
     try:
-        url = f"{BASE_URL}GetTerminalData"
+        url = f"{BASE_URL}GetSequenceData"
         data = {
             "VendorCode": VENDOR_CODE,
             "TermID": TERM_IDS
         }
         headers = {
             "Content-Type": "application/json",
-            "Authorization": f"Bearer {token}",
-            "VendorAPISecurity": API_KEY
+            "authToken": api_manager.token,
+            "ApiKey": API_KEY
         }
         
         log_message(f"Fetching terminal data from {url}")
@@ -446,53 +361,38 @@ def get_terminal_data():
         
         if response.status_code == 200:
             response_data = response.json()
-            # Check for API-level errors in the response
-            if response_data.get("ResponseCode") == 100:
-                log_message(f"Successfully retrieved terminal data")
-                return response_data.get("ResponseObject", [])
-            else:
-                log_message(f"API error: {response_data.get('ResponseMessage')}", "ERROR")
-                return None
-        elif response.status_code == 401:
-            # Token expired, clear it and try again
-            log_message("Token expired. Will refresh on next attempt.", "WARNING")
-            TOKEN = None
-            store_in_db("TOKEN", token=None)
-            return None
+            log_message("Successfully fetched terminal data")
+            return response_data
         else:
-            log_message(f"Failed to get terminal data: HTTP {response.status_code}", "ERROR")
+            log_message(f"Failed to fetch terminal data: HTTP {response.status_code}", "ERROR")
             return None
     except Exception as e:
-        log_message(f"Exception getting terminal data: {e}", "ERROR")
+        log_message(f"Exception during terminal data fetch: {e}", "ERROR")
         return None
 
 def process_terminal_data(data):
     """Processes terminal data and stores it in the database."""
+    db_manager = DatabaseManager()
     try:
-        if not data or not isinstance(data, list):
+        if not data or not isinstance(data, dict) or data.get("Status") != "1":
             log_message("No valid data to process", "WARNING")
             return False
         
+        data_array = data.get("Data", [])
+        
         for retry in range(MAX_DB_RETRIES):
             try:
-                conn = pyodbc.connect(
-                    f"DRIVER={DB_CONFIG['driver']};"
-                    f"SERVER={DB_CONFIG['server']};"
-                    f"DATABASE={DB_CONFIG['database']};"
-                    f"UID={DB_CONFIG['username']};"
-                    f"PWD={DB_CONFIG['password']}"
-                )
-                cursor = conn.cursor()
+                db_manager.connect()
                 
-                for item in data:
+                for item in data_array:
                     try:
                         # Check if record already exists
-                        cursor.execute("SELECT COUNT(*) FROM terminal_data WHERE PSN = ?", (item.get("PSN"),))
-                        count = cursor.fetchone()[0]
+                        db_manager.cursor.execute("SELECT COUNT(*) FROM terminal_data WHERE PSN = ?", (item.get("PSN"),))
+                        count = db_manager.cursor.fetchone()[0]
                         
                         if count == 0:
                             # Insert new record
-                            cursor.execute("""
+                            db_manager.cursor.execute("""
                                 INSERT INTO terminal_data 
                                 (TERM_ID, PSN, ADD_PSN, VIN_NO, MODEL, MODEL_DESC, COLOR_CODE, 
                                 MSGN_CMNTS1, VAL1, MSGN_CMNTS2, VAL2, MSGN_CMNTS3, VAL3, MSGN_CMNTS4, VAL4, OK_NG) 
@@ -518,7 +418,7 @@ def process_terminal_data(data):
                             log_message(f"Inserted data for PSN: {item.get('PSN')}")
                         else:
                             # Update existing record
-                            cursor.execute("""
+                            db_manager.cursor.execute("""
                                 UPDATE terminal_data SET
                                 TERM_ID = ?, ADD_PSN = ?, VIN_NO = ?, MODEL = ?, MODEL_DESC = ?, 
                                 COLOR_CODE = ?, MSGN_CMNTS1 = ?, VAL1 = ?, MSGN_CMNTS2 = ?, VAL2 = ?, 
@@ -548,7 +448,7 @@ def process_terminal_data(data):
                         log_message(f"Error processing item {item.get('PSN', 'unknown')}: {e}", "ERROR")
                         try:
                             # Add to rejected data
-                            cursor.execute("""
+                            db_manager.cursor.execute("""
                                 INSERT INTO rejected_data 
                                 (TERM_ID, PSN, ADD_PSN, VIN_NO, MODEL, MODEL_DESC, COLOR_CODE, 
                                 MSGN_CMNTS1, VAL1, MSGN_CMNTS2, VAL2, MSGN_CMNTS3, VAL3, MSGN_CMNTS4, VAL4, OK_NG, error_reason) 
@@ -573,7 +473,7 @@ def process_terminal_data(data):
                                 str(e)[:100]  # Truncate error message if needed
                             ))
                             # Prune old rejected data to keep table size manageable
-                            cursor.execute(f"""
+                            db_manager.cursor.execute(f"""
                                 WITH OldRows AS (
                                     SELECT ID, ROW_NUMBER() OVER (ORDER BY created_at DESC) as RowNum
                                     FROM rejected_data
@@ -585,10 +485,9 @@ def process_terminal_data(data):
                         except Exception as inner_e:
                             log_message(f"Failed to add to rejected data: {inner_e}", "ERROR")
                             
-                conn.commit()
-                cursor.close()
-                conn.close()
-                log_message(f"Successfully processed {len(data)} terminal data records")
+                db_manager.conn.commit()
+                db_manager.close()
+                log_message(f"Successfully processed {len(data_array)} terminal data records")
                 return True
                 
             except pyodbc.Error as e:
@@ -598,7 +497,7 @@ def process_terminal_data(data):
                 else:
                     # Buffer data for later processing
                     log_message("Max retries reached, buffering data", "WARNING")
-                    return buffer_data_with_retry(data)
+                    return buffer_data_with_retry(data_array)
     except Exception as e:
         log_message(f"Unexpected error in process_terminal_data: {e}", "ERROR")
         return False
@@ -659,21 +558,24 @@ def retry_buffer_file(file_path):
         if file_path.suffix.lower() == '.json':
             with open(file_path, 'r') as f:
                 buffer_data = json.load(f)
-        elif file_path.suffix.lower() == '.pkl':
+        elif file_path.suffix.lower() == '.json':
             with open(file_path, 'rb') as f:
                 buffer_data = pickle.load(f)
         else:
             log_message(f"Unsupported buffer file format: {file_path}", "ERROR")
             return False
         
-        data = buffer_data.get('data', [])
-        metadata = buffer_data.get('metadata', {})
-        retry_count = metadata.get('retry_count', 0) + 1
+        # Extract data and metadata
+        data = buffer_data.get('Data', [])
+        metadata = {
+            'timestamp': datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            'retry_count': buffer_data.get('metadata', {}).get('retry_count', 0) + 1
+        }
         
-        log_message(f"Retrying buffer file: {file_path} (attempt {retry_count})")
+        log_message(f"Retrying buffer file: {file_path} (attempt {metadata['retry_count']})")
         
         # Process the data
-        success = process_terminal_data(data)
+        success = process_terminal_data({"Status": "1", "Message": "Data Fetched Successfully", "Data": data})
         
         if success:
             # If successful, delete the buffer file
@@ -686,18 +588,28 @@ def retry_buffer_file(file_path):
                 return False
         else:
             # If unsuccessful, update retry count in the file
-            metadata['retry_count'] = retry_count
+            metadata['retry_count'] = metadata['retry_count']
             buffer_data['metadata'] = metadata
             
             # Write updated data back to file
             if file_path.suffix.lower() == '.json':
                 with open(file_path, 'w') as f:
-                    json.dump(buffer_data, f, indent=2)
+                    json.dump({
+                        "Status": "1",
+                        "Message": "Data Fetched Successfully",
+                        "Data": data,
+                        "metadata": metadata
+                    }, f, indent=2)
             else:
                 with open(file_path, 'wb') as f:
-                    pickle.dump(buffer_data, f)
+                    pickle.dump({
+                        "Status": "1",
+                        "Message": "Data Fetched Successfully",
+                        "Data": data,
+                        "metadata": metadata
+                    }, f)
                     
-            log_message(f"Buffer retry unsuccessful, updated retry count to {retry_count}")
+            log_message(f"Buffer retry unsuccessful, updated retry count to {metadata['retry_count']}")
             return False
     except Exception as e:
         log_message(f"Error retrying buffer file: {e}", "ERROR")
@@ -705,15 +617,9 @@ def retry_buffer_file(file_path):
 
 def get_db_terminal_data(limit=100, offset=0, search_term=None):
     """Retrieves terminal data from the database with pagination and search."""
+    db_manager = DatabaseManager()
     try:
-        conn = pyodbc.connect(
-            f"DRIVER={DB_CONFIG['driver']};"
-            f"SERVER={DB_CONFIG['server']};"
-            f"DATABASE={DB_CONFIG['database']};"
-            f"UID={DB_CONFIG['username']};"
-            f"PWD={DB_CONFIG['password']}"
-        )
-        cursor = conn.cursor()
+        db_manager.connect()
         
         # Get total count (for pagination)
         count_query = "SELECT COUNT(*) FROM terminal_data"
@@ -724,8 +630,8 @@ def get_db_terminal_data(limit=100, offset=0, search_term=None):
             search_pattern = f"%{search_term}%"
             count_params = [search_pattern, search_pattern, search_pattern]
             
-        cursor.execute(count_query, count_params)
-        total_count = cursor.fetchone()[0]
+        db_manager.cursor.execute(count_query, count_params)
+        total_count = db_manager.cursor.fetchone()[0]
         
         # Get data with pagination
         data_query = """
@@ -744,12 +650,12 @@ def get_db_terminal_data(limit=100, offset=0, search_term=None):
         data_query += " ORDER BY created_at DESC OFFSET ? ROWS FETCH NEXT ? ROWS ONLY"
         query_params.extend([offset, limit])
         
-        cursor.execute(data_query, query_params)
+        db_manager.cursor.execute(data_query, query_params)
         
-        columns = [column[0] for column in cursor.description]
+        columns = [column[0] for column in db_manager.cursor.description]
         results = []
         
-        for row in cursor.fetchall():
+        for row in db_manager.cursor.fetchall():
             row_dict = {}
             for i, value in enumerate(row):
                 # Convert datetime objects to strings for JSON serialization
@@ -759,8 +665,7 @@ def get_db_terminal_data(limit=100, offset=0, search_term=None):
                     row_dict[columns[i]] = value
             results.append(row_dict)
             
-        cursor.close()
-        conn.close()
+        db_manager.close()
         
         return {
             "total": total_count,
@@ -782,22 +687,16 @@ def get_db_terminal_data(limit=100, offset=0, search_term=None):
 
 def get_db_rejected_data(limit=100, offset=0):
     """Retrieves rejected data from the database with pagination."""
+    db_manager = DatabaseManager()
     try:
-        conn = pyodbc.connect(
-            f"DRIVER={DB_CONFIG['driver']};"
-            f"SERVER={DB_CONFIG['server']};"
-            f"DATABASE={DB_CONFIG['database']};"
-            f"UID={DB_CONFIG['username']};"
-            f"PWD={DB_CONFIG['password']}"
-        )
-        cursor = conn.cursor()
+        db_manager.connect()
         
         # Get total count
-        cursor.execute("SELECT COUNT(*) FROM rejected_data")
-        total_count = cursor.fetchone()[0]
+        db_manager.cursor.execute("SELECT COUNT(*) FROM rejected_data")
+        total_count = db_manager.cursor.fetchone()[0]
         
         # Get data with pagination
-        cursor.execute("""
+        db_manager.cursor.execute("""
             SELECT TERM_ID, PSN, ADD_PSN, VIN_NO, MODEL, MODEL_DESC, COLOR_CODE, 
                    MSGN_CMNTS1, VAL1, MSGN_CMNTS2, VAL2, MSGN_CMNTS3, VAL3, 
                    MSGN_CMNTS4, VAL4, OK_NG, error_reason, created_at
@@ -806,10 +705,10 @@ def get_db_rejected_data(limit=100, offset=0):
             OFFSET ? ROWS FETCH NEXT ? ROWS ONLY
         """, (offset, limit))
         
-        columns = [column[0] for column in cursor.description]
+        columns = [column[0] for column in db_manager.cursor.description]
         results = []
         
-        for row in cursor.fetchall():
+        for row in db_manager.cursor.fetchall():
             row_dict = {}
             for i, value in enumerate(row):
                 # Convert datetime objects to strings for JSON serialization
@@ -819,8 +718,7 @@ def get_db_rejected_data(limit=100, offset=0):
                     row_dict[columns[i]] = value
             results.append(row_dict)
             
-        cursor.close()
-        conn.close()
+        db_manager.close()
         
         return {
             "total": total_count,
@@ -842,18 +740,12 @@ def get_db_rejected_data(limit=100, offset=0):
 
 def get_daily_api_stats(days=7):
     """Gets daily statistics for API data processing."""
+    db_manager = DatabaseManager()
     try:
-        conn = pyodbc.connect(
-            f"DRIVER={DB_CONFIG['driver']};"
-            f"SERVER={DB_CONFIG['server']};"
-            f"DATABASE={DB_CONFIG['database']};"
-            f"UID={DB_CONFIG['username']};"
-            f"PWD={DB_CONFIG['password']}"
-        )
-        cursor = conn.cursor()
+        db_manager.connect()
         
         # Get daily stats for terminal data
-        cursor.execute("""
+        db_manager.cursor.execute("""
             SELECT 
                 CONVERT(date, created_at) as day,
                 COUNT(*) as count
@@ -864,11 +756,11 @@ def get_daily_api_stats(days=7):
         """, (days,))
         
         terminal_stats = {}
-        for row in cursor.fetchall():
+        for row in db_manager.cursor.fetchall():
             terminal_stats[row[0].strftime('%Y-%m-%d')] = row[1]
             
         # Get daily stats for rejected data
-        cursor.execute("""
+        db_manager.cursor.execute("""
             SELECT 
                 CONVERT(date, created_at) as day,
                 COUNT(*) as count
@@ -879,11 +771,10 @@ def get_daily_api_stats(days=7):
         """, (days,))
         
         rejected_stats = {}
-        for row in cursor.fetchall():
+        for row in db_manager.cursor.fetchall():
             rejected_stats[row[0].strftime('%Y-%m-%d')] = row[1]
             
-        cursor.close()
-        conn.close()
+        db_manager.close()
         
         # Generate stats for all days in range
         result = []
@@ -902,20 +793,12 @@ def get_daily_api_stats(days=7):
 
 def test_db_connection():
     """Tests the database connection and returns status."""
+    db_manager = DatabaseManager()
     try:
-        conn = pyodbc.connect(
-            f"DRIVER={DB_CONFIG['driver']};"
-            f"SERVER={DB_CONFIG['server']};"
-            f"DATABASE={DB_CONFIG['database']};"
-            f"UID={DB_CONFIG['username']};"
-            f"PWD={DB_CONFIG['password']}",
-            timeout=5  # Short timeout for connection test
-        )
-        cursor = conn.cursor()
-        cursor.execute("SELECT @@version")
-        version = cursor.fetchone()[0]
-        cursor.close()
-        conn.close()
+        db_manager.connect()
+        db_manager.cursor.execute("SELECT @@version")
+        version = db_manager.cursor.fetchone()[0]
+        db_manager.close()
         return {
             "status": "connected",
             "driver": DB_CONFIG['driver'],
@@ -959,8 +842,8 @@ def test_api_connection():
             response_data = response.json()
             return {
                 "status": "connected",
-                "response_code": response_data.get("ResponseCode"),
-                "message": response_data.get("ResponseMessage"),
+                "response_code": response_data.get("Status"),
+                "message": response_data.get("Message"),
                 "base_url": BASE_URL,
                 "vendor_code": VENDOR_CODE,
                 "term_id": TERM_IDS

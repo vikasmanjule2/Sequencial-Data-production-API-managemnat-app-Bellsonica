@@ -9,13 +9,17 @@ from PyQt5.QtWidgets import (
 from PyQt5.QtCore import Qt, QTimer, pyqtSlot
 from PyQt5.QtGui import QColor, QFont, QIcon, QPalette
 
-import matplotlib
-matplotlib.use('Qt5Agg')
-from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg as FigureCanvas
-from matplotlib.figure import Figure
-import matplotlib.pyplot as plt
-import matplotlib.dates as mdates
-from matplotlib.patches import Rectangle
+try:
+    import matplotlib
+    matplotlib.use('Qt5Agg')
+    from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg as FigureCanvas
+    from matplotlib.figure import Figure
+    import matplotlib.pyplot as plt
+    import matplotlib.dates as mdates
+    from matplotlib.patches import Rectangle
+    MATPLOTLIB_AVAILABLE = True
+except Exception:  # matplotlib not installed or backend not available
+    MATPLOTLIB_AVAILABLE = False
 
 from ui.styles import (
     PRIMARY_COLOR, SECONDARY_COLOR, SUCCESS_COLOR, 
@@ -67,40 +71,47 @@ class DashboardWidget(QWidget):
         
         # Middle section - Charts and Graphs
         charts_layout = QHBoxLayout()
-        
-        # Buffer usage chart
-        buffer_chart_container = QFrame()
-        buffer_chart_container.setFrameShape(QFrame.StyledPanel)
-        buffer_chart_layout = QVBoxLayout(buffer_chart_container)
-        buffer_chart_layout.setContentsMargins(10, 10, 10, 10)
-        
-        buffer_title = QLabel("Buffer Usage History")
-        buffer_title.setAlignment(Qt.AlignCenter)
-        buffer_title.setStyleSheet("font-weight: bold; font-size: 14px;")
-        buffer_chart_layout.addWidget(buffer_title)
-        
-        self.buffer_figure = Figure(figsize=(5, 3), dpi=100)
-        self.buffer_canvas = FigureCanvas(self.buffer_figure)
-        buffer_chart_layout.addWidget(self.buffer_canvas)
-        
-        # Database activity chart
-        db_chart_container = QFrame()
-        db_chart_container.setFrameShape(QFrame.StyledPanel)
-        db_chart_layout = QVBoxLayout(db_chart_container)
-        db_chart_layout.setContentsMargins(10, 10, 10, 10)
-        
-        db_title = QLabel("Database Records")
-        db_title.setAlignment(Qt.AlignCenter)
-        db_title.setStyleSheet("font-weight: bold; font-size: 14px;")
-        db_chart_layout.addWidget(db_title)
-        
-        self.db_figure = Figure(figsize=(5, 3), dpi=100)
-        self.db_canvas = FigureCanvas(self.db_figure)
-        db_chart_layout.addWidget(self.db_canvas)
-        
-        charts_layout.addWidget(buffer_chart_container)
-        charts_layout.addWidget(db_chart_container)
-        
+
+        if MATPLOTLIB_AVAILABLE:
+            # Buffer usage chart
+            buffer_chart_container = QFrame()
+            buffer_chart_container.setFrameShape(QFrame.StyledPanel)
+            buffer_chart_layout = QVBoxLayout(buffer_chart_container)
+            buffer_chart_layout.setContentsMargins(10, 10, 10, 10)
+            
+            buffer_title = QLabel("Buffer Usage History")
+            buffer_title.setAlignment(Qt.AlignCenter)
+            buffer_title.setStyleSheet("font-weight: bold; font-size: 14px;")
+            buffer_chart_layout.addWidget(buffer_title)
+            
+            self.buffer_figure = Figure(figsize=(5, 3), dpi=100)
+            self.buffer_canvas = FigureCanvas(self.buffer_figure)
+            buffer_chart_layout.addWidget(self.buffer_canvas)
+            
+            # Database activity chart
+            db_chart_container = QFrame()
+            db_chart_container.setFrameShape(QFrame.StyledPanel)
+            db_chart_layout = QVBoxLayout(db_chart_container)
+            db_chart_layout.setContentsMargins(10, 10, 10, 10)
+            
+            db_title = QLabel("Database Records")
+            db_title.setAlignment(Qt.AlignCenter)
+            db_title.setStyleSheet("font-weight: bold; font-size: 14px;")
+            db_chart_layout.addWidget(db_title)
+            
+            self.db_figure = Figure(figsize=(5, 3), dpi=100)
+            self.db_canvas = FigureCanvas(self.db_figure)
+            db_chart_layout.addWidget(self.db_canvas)
+            
+            charts_layout.addWidget(buffer_chart_container)
+            charts_layout.addWidget(db_chart_container)
+        else:
+            # Fallback label when matplotlib is not available
+            no_chart_label = QLabel("Charts disabled (matplotlib not installed)")
+            no_chart_label.setAlignment(Qt.AlignCenter)
+            no_chart_label.setStyleSheet("font-style: italic; color: gray;")
+            charts_layout.addWidget(no_chart_label)
+
         main_layout.addLayout(charts_layout)
         
         # Bottom section - Recent Data Tables
@@ -355,12 +366,16 @@ class DashboardWidget(QWidget):
     
     def update_charts(self):
         """Update both charts"""
+        if not MATPLOTLIB_AVAILABLE:
+            return
         self.update_buffer_chart()
         self.update_db_chart()
     
     def update_buffer_chart(self):
         """Update the buffer usage chart"""
         try:
+            if not MATPLOTLIB_AVAILABLE:
+                return
             # Clear the figure
             self.buffer_figure.clear()
             
@@ -408,6 +423,8 @@ class DashboardWidget(QWidget):
     def update_db_chart(self):
         """Update the database records chart"""
         try:
+            if not MATPLOTLIB_AVAILABLE:
+                return
             # Clear the figure
             self.db_figure.clear()
             

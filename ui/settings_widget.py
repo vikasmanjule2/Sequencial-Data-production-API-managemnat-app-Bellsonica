@@ -1,17 +1,26 @@
 import sys
 import logging
 import os
+from datetime import datetime
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, 
     QPushButton, QLineEdit, QFrame, QGridLayout,
     QMessageBox, QGroupBox, QFormLayout, QSpinBox,
     QCheckBox, QComboBox, QTabWidget, QFileDialog,
-    QTextEdit, QSpacerItem, QSizePolicy
+    QTextEdit, QSpacerItem, QSizePolicy, QTabBar,
+    QTableWidget, QTableWidgetItem, QHeaderView,
+    QAbstractItemView, QInputDialog
 )
 from PyQt5.QtCore import Qt, QTimer, pyqtSlot, QSettings
 from PyQt5.QtGui import QIcon, QFont, QColor, QIntValidator
 
 from ui.styles import PRIMARY_COLOR, SECONDARY_COLOR, WARNING_COLOR, DANGER_COLOR
+
+class CustomTabBar(QTabBar):
+    def tabSizeHint(self, index):
+        size = super().tabSizeHint(index)
+        size.setWidth(200)  # Set a fixed width
+        return size
 
 class SettingsWidget(QWidget):
     def __init__(self, api_manager, db_manager, logger=None):
@@ -36,6 +45,12 @@ class SettingsWidget(QWidget):
         
         # Create tabs for different settings categories
         tabs = QTabWidget()
+        tabs.setObjectName("settingsTab")  # Add object name
+        tabs.setDocumentMode(False)
+        tabs.setTabPosition(QTabWidget.North)
+        tabs.setMovable(True)
+        tabs.setUsesScrollButtons(True)
+        tabs.setTabBar(CustomTabBar())
         
         # API Settings Tab
         api_tab = QWidget()
@@ -113,13 +128,13 @@ class SettingsWidget(QWidget):
         
         # Max buffer size
         self.max_buffer_size_input = QSpinBox()
-        self.max_buffer_size_input.setRange(10, 1000)
+        self.max_buffer_size_input.setRange(1, 1000)
         self.max_buffer_size_input.setSingleStep(10)
         buffer_config_layout.addRow("Max Buffer Size:", self.max_buffer_size_input)
         
         # Buffer retry interval
         self.buffer_retry_interval_input = QSpinBox()
-        self.buffer_retry_interval_input.setRange(10, 3600)
+        self.buffer_retry_interval_input.setRange(1, 3600)
         self.buffer_retry_interval_input.setSingleStep(10)
         self.buffer_retry_interval_input.setSuffix(" seconds")
         buffer_config_layout.addRow("Buffer Retry Interval:", self.buffer_retry_interval_input)
@@ -196,7 +211,7 @@ class SettingsWidget(QWidget):
         
         # Rejected table max rows
         self.rejected_table_max_rows_input = QSpinBox()
-        self.rejected_table_max_rows_input.setRange(100, 10000)
+        self.rejected_table_max_rows_input.setRange(1, 10000)
         self.rejected_table_max_rows_input.setSingleStep(100)
         db_retry_layout.addRow("Rejected Table Max Rows:", self.rejected_table_max_rows_input)
         
@@ -206,11 +221,11 @@ class SettingsWidget(QWidget):
         # UI Settings Tab
         ui_tab = QWidget()
         ui_layout = QVBoxLayout(ui_tab)
-        
+
         # UI Configuration Group
         ui_config_group = QGroupBox("UI Configuration")
         ui_config_layout = QFormLayout(ui_config_group)
-        
+
         # Auto-refresh interval
         self.auto_refresh_interval_input = QSpinBox()
         self.auto_refresh_interval_input.setRange(1, 300)
@@ -236,11 +251,94 @@ class SettingsWidget(QWidget):
         
         # Add to layout
         ui_layout.addWidget(ui_config_group)
-        
+
+        # Email Notifications Tab
+        email_tab = QWidget()
+        email_layout = QVBoxLayout(email_tab)
+
+        # Email Settings Group
+        email_settings_group = QGroupBox("Email Notification Settings")
+        email_settings_layout = QFormLayout(email_settings_group)
+
+        self.smtp_server_input = QLineEdit()
+        self.smtp_server_input.setPlaceholderText("smtp.server.com")
+        email_settings_layout.addRow("SMTP Server:", self.smtp_server_input)
+
+        self.smtp_port_input = QLineEdit()
+        self.smtp_port_input.setPlaceholderText("587")
+        self.smtp_port_input.setValidator(QIntValidator(1, 65535, self))
+        email_settings_layout.addRow("SMTP Port:", self.smtp_port_input)
+
+        self.smtp_username_input = QLineEdit()
+        self.smtp_username_input.setPlaceholderText("username or email")
+        email_settings_layout.addRow("SMTP Username:", self.smtp_username_input)
+
+        self.smtp_password_input = QLineEdit()
+        self.smtp_password_input.setEchoMode(QLineEdit.Password)
+        email_settings_layout.addRow("SMTP Password:", self.smtp_password_input)
+
+        self.from_email_input = QLineEdit()
+        self.from_email_input.setPlaceholderText("from@example.com")
+        email_settings_layout.addRow("From Email:", self.from_email_input)
+
+        self.smtp_use_tls_checkbox = QCheckBox("Use TLS")
+        self.smtp_use_tls_checkbox.setChecked(True)
+        email_settings_layout.addRow("Security:", self.smtp_use_tls_checkbox)
+
+        self.email_check_interval_input = QSpinBox()
+        self.email_check_interval_input.setRange(1, 1440)
+        self.email_check_interval_input.setSuffix(" minutes")
+        email_settings_layout.addRow("Check Interval:", self.email_check_interval_input)
+
+        self.send_test_email_btn = QPushButton("Send Test Email")
+        self.send_test_email_btn.clicked.connect(self.send_test_email)
+        email_settings_layout.addRow("", self.send_test_email_btn)
+
+        # Email Recipients Group
+        recipients_group = QGroupBox("Email Recipients")
+        recipients_layout = QVBoxLayout(recipients_group)
+
+        self.recipients_table = QTableWidget()
+        self.recipients_table.setColumnCount(3)
+        self.recipients_table.setHorizontalHeaderLabels(["ID", "Name", "Email"])
+        header = self.recipients_table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(1, QHeaderView.Stretch)
+        header.setSectionResizeMode(2, QHeaderView.Stretch)
+        self.recipients_table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.recipients_table.setSelectionMode(QAbstractItemView.SingleSelection)
+
+        btn_layout = QHBoxLayout()
+        self.add_recipient_btn = QPushButton("Add")
+        self.edit_recipient_btn = QPushButton("Edit")
+        self.delete_recipient_btn = QPushButton("Delete")
+
+        self.add_recipient_btn.clicked.connect(self.add_recipient_dialog)
+        self.edit_recipient_btn.clicked.connect(self.edit_selected_recipient)
+        self.delete_recipient_btn.clicked.connect(self.delete_selected_recipient)
+
+        self.edit_recipient_btn.setEnabled(False)
+        self.delete_recipient_btn.setEnabled(False)
+
+        btn_layout.addWidget(self.add_recipient_btn)
+        btn_layout.addWidget(self.edit_recipient_btn)
+        btn_layout.addWidget(self.delete_recipient_btn)
+        btn_layout.addStretch()
+
+        self.recipients_table.itemSelectionChanged.connect(self._update_recipient_buttons)
+
+        recipients_layout.addWidget(self.recipients_table)
+        recipients_layout.addLayout(btn_layout)
+
+        email_layout.addWidget(email_settings_group)
+        email_layout.addWidget(recipients_group)
+        email_layout.addStretch()
+
         # Add tabs to tab widget
         tabs.addTab(api_tab, "API Settings")
         tabs.addTab(db_tab, "Database Settings")
         tabs.addTab(ui_tab, "UI Settings")
+        tabs.addTab(email_tab, "Email Notifications")
         
         # Add tab widget to main layout
         main_layout.addWidget(tabs)
@@ -325,6 +423,20 @@ class SettingsWidget(QWidget):
             self.auto_start_checkbox.setChecked(self.settings.value("ui/auto_start", False, type=bool))
             self.minimize_to_tray_checkbox.setChecked(self.settings.value("ui/minimize_to_tray", False, type=bool))
             self.enable_notifications_checkbox.setChecked(self.settings.value("ui/enable_notifications", True, type=bool))
+
+            # Email notification settings from database
+            notification_settings = self.db_manager.get_notification_settings()
+            if notification_settings:
+                self.smtp_server_input.setText(str(notification_settings.get("smtp_server") or ""))
+                port_val = notification_settings.get("smtp_port") or 587
+                self.smtp_port_input.setText(str(port_val))
+                self.smtp_username_input.setText(str(notification_settings.get("smtp_username") or ""))
+                self.smtp_password_input.setText(str(notification_settings.get("smtp_password") or ""))
+                self.from_email_input.setText(str(notification_settings.get("from_email") or ""))
+                self.smtp_use_tls_checkbox.setChecked(bool(notification_settings.get("smtp_use_tls", 1)))
+                self.email_check_interval_input.setValue(int(notification_settings.get("check_interval", 15)))
+
+            self.load_email_recipients()
             
         except Exception as e:
             self.logger.error(f"Error loading settings: {e}")
@@ -365,6 +477,9 @@ class SettingsWidget(QWidget):
             self.settings.setValue("ui/auto_start", self.auto_start_checkbox.isChecked())
             self.settings.setValue("ui/minimize_to_tray", self.minimize_to_tray_checkbox.isChecked())
             self.settings.setValue("ui/enable_notifications", self.enable_notifications_checkbox.isChecked())
+
+            # Email notification settings to database
+            self.save_email_notification_settings()
             
             # Apply settings that can be changed at runtime
             self.apply_runtime_settings()
@@ -404,6 +519,186 @@ class SettingsWidget(QWidget):
         except Exception as e:
             self.logger.error(f"Error applying runtime settings: {e}")
             raise
+
+    def save_email_notification_settings(self):
+        """Save email SMTP + interval settings into notification_settings table."""
+        try:
+            settings = {
+                "smtp_server": self.smtp_server_input.text().strip(),
+                "smtp_port": int(self.smtp_port_input.text() or "587"),
+                "smtp_username": self.smtp_username_input.text().strip(),
+                "smtp_password": self.smtp_password_input.text(),
+                "from_email": self.from_email_input.text().strip(),
+                "smtp_use_tls": self.smtp_use_tls_checkbox.isChecked(),
+                "check_interval": self.email_check_interval_input.value(),
+            }
+
+            if not settings["smtp_server"] or not settings["from_email"]:
+                # Allow partial config; just log a warning instead of blocking save
+                self.logger.warning("SMTP server or from_email is empty; email alerts will be disabled until configured.")
+
+            self.db_manager.update_notification_settings(settings)
+        except Exception as e:
+            self.logger.error(f"Error saving email notification settings: {e}")
+
+    def load_email_recipients(self):
+        """Load recipients from database into the table."""
+        try:
+            recipients = self.db_manager.get_email_recipients()
+            self.recipients_table.setRowCount(len(recipients))
+            for row, rec in enumerate(recipients):
+                id_item = QTableWidgetItem(str(rec.get("id")))
+                id_item.setFlags(Qt.ItemIsSelectable | Qt.ItemIsEnabled)
+                name_item = QTableWidgetItem(str(rec.get("name") or ""))
+                email_item = QTableWidgetItem(str(rec.get("email") or ""))
+                self.recipients_table.setItem(row, 0, id_item)
+                self.recipients_table.setItem(row, 1, name_item)
+                self.recipients_table.setItem(row, 2, email_item)
+        except Exception as e:
+            self.logger.error(f"Error loading email recipients: {e}")
+
+    def _get_selected_recipient_id(self):
+        row = self.recipients_table.currentRow()
+        if row < 0:
+            return None
+        item = self.recipients_table.item(row, 0)
+        if not item:
+            return None
+        try:
+            return int(item.text())
+        except ValueError:
+            return None
+
+    def _update_recipient_buttons(self):
+        has_selection = self._get_selected_recipient_id() is not None
+        self.edit_recipient_btn.setEnabled(has_selection)
+        self.delete_recipient_btn.setEnabled(has_selection)
+
+    def add_recipient_dialog(self):
+        name, ok = QInputDialog.getText(self, "Add Recipient", "Name:")
+        if not ok or not name.strip():
+            return
+
+        email, ok2 = QInputDialog.getText(self, "Add Recipient", "Email:")
+        if not ok2 or not email.strip():
+            return
+
+        if "@" not in email or "." not in email:
+            QMessageBox.warning(self, "Invalid Email", "Please enter a valid email address.")
+            return
+
+        try:
+            # Even if the DB layer cannot return the new ID (e.g. SCOPE_IDENTITY issues),
+            # treat a non-exception path as success and simply reload from DB.
+            self.db_manager.add_recipient(name.strip(), email.strip())
+            self.load_email_recipients()
+        except Exception as e:
+            self.logger.error(f"Error adding recipient: {e}")
+            QMessageBox.critical(self, "Error", f"Failed to add recipient: {e}")
+
+    def edit_selected_recipient(self):
+        recipient_id = self._get_selected_recipient_id()
+        if recipient_id is None:
+            return
+
+        row = self.recipients_table.currentRow()
+        current_name = self.recipients_table.item(row, 1).text()
+        current_email = self.recipients_table.item(row, 2).text()
+
+        name, ok = QInputDialog.getText(self, "Edit Recipient", "Name:", text=current_name)
+        if not ok or not name.strip():
+            return
+
+        email, ok2 = QInputDialog.getText(self, "Edit Recipient", "Email:", text=current_email)
+        if not ok2 or not email.strip():
+            return
+
+        if "@" not in email or "." not in email:
+            QMessageBox.warning(self, "Invalid Email", "Please enter a valid email address.")
+            return
+
+        try:
+            updated = self.db_manager.update_recipient(recipient_id, name.strip(), email.strip(), True)
+            if not updated:
+                QMessageBox.critical(self, "Error", "Failed to update recipient.")
+                return
+            self.load_email_recipients()
+        except Exception as e:
+            self.logger.error(f"Error updating recipient: {e}")
+            QMessageBox.critical(self, "Error", f"Failed to update recipient: {e}")
+
+    def delete_selected_recipient(self):
+        recipient_id = self._get_selected_recipient_id()
+        if recipient_id is None:
+            return
+
+        reply = QMessageBox.question(
+            self,
+            "Delete Recipient",
+            "Are you sure you want to delete the selected recipient?",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if reply != QMessageBox.Yes:
+            return
+
+        try:
+            deleted = self.db_manager.delete_recipient(recipient_id)
+            if not deleted:
+                QMessageBox.critical(self, "Error", "Failed to delete recipient.")
+                return
+            self.load_email_recipients()
+        except Exception as e:
+            self.logger.error(f"Error deleting recipient: {e}")
+            QMessageBox.critical(self, "Error", f"Failed to delete recipient: {e}")
+
+    def send_test_email(self):
+        """Send a simple test email using current SMTP settings to the from_email address."""
+        from email.mime.multipart import MIMEMultipart
+        from email.mime.text import MIMEText
+        import smtplib
+        import ssl
+
+        self.save_email_notification_settings()
+
+        to_addr = self.from_email_input.text().strip() or self.smtp_username_input.text().strip()
+        if not to_addr:
+            QMessageBox.warning(self, "Test Email", "Please configure From Email or SMTP Username first.")
+            return
+
+        smtp_server = self.smtp_server_input.text().strip()
+        smtp_port = int(self.smtp_port_input.text() or "587")
+        smtp_user = self.smtp_username_input.text().strip()
+        smtp_pass = self.smtp_password_input.text()
+        use_tls = self.smtp_use_tls_checkbox.isChecked()
+
+        if not smtp_server:
+            QMessageBox.warning(self, "Test Email", "Please configure SMTP Server first.")
+            return
+
+        msg = MIMEMultipart()
+        msg["From"] = self.from_email_input.text().strip() or smtp_user
+        msg["To"] = to_addr
+        msg["Subject"] = "Test Email - API Monitor Notifications"
+
+        body = (
+            f"<p>This is a test email sent at {datetime.now().strftime('%Y-%m-%d %H:%M:%S')} "
+            "to verify email notification configuration.</p>"
+        )
+        msg.attach(MIMEText(body, "html"))
+
+        try:
+            context = ssl.create_default_context()
+            with smtplib.SMTP(smtp_server, smtp_port) as server:
+                if use_tls:
+                    server.starttls(context=context)
+                if smtp_user and smtp_pass:
+                    server.login(smtp_user, smtp_pass)
+                server.send_message(msg)
+            QMessageBox.information(self, "Test Email", "Test email sent successfully.")
+        except Exception as e:
+            self.logger.error(f"Error sending test email: {e}")
+            QMessageBox.critical(self, "Test Email", f"Failed to send test email: {e}")
     
     def reset_to_defaults(self):
         """Reset settings to default values"""
